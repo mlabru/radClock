@@ -35,6 +35,8 @@ SWEEP = (60, 255, 140)          # feixe de varredura
 SILHOUETTE = (255, 230, 40)     # silhueta da ficha
 WX_TXT = (150, 190, 160)        # clima no canto do escopo
 INHIBIT = (90, 80, 30)          # zonas de inibição de conflito
+# cor "transparente" (colorkey) das máscaras e camadas: nunca usada para desenhar
+MASK_KEY_COLOR = (255, 0, 255)
 
 
 def ui_font(size: int, bold: bool = False) -> pygame.font.Font:

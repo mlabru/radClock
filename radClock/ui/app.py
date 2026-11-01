@@ -874,7 +874,7 @@ class RadarApp:
 
     def _shutdown(self) -> None:
         """
-        Avisa o systemd, cala o som, devolve o brilho original e para as
+        Avisa o systemd, cala o som, volta o brilho ao máximo e para as
         threads de coleta.
         """
         self.watchdog.stopping()

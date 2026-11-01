@@ -228,12 +228,12 @@ def test_echo_frame_array_is_drawn_and_converted_once(renderer):
     # anéis e cruz passam por cima do eco (fora da linha central): basta o azul aparecer
     row = [tuple(r.screen.get_at((x, r.cy - 3)))[:3] for x in range(r.cx + 30, r.cx + 90)]
     assert row.count((0, 0, 255)) > 40
-    converted = r._echo_surfaces.surface(frame)
+    converted = r.scope_base.echo_surfaces.surface(frame)
     r.draw(snap, None, 50.0, 101.0, echo_on=True, echo=[frame])
-    assert r._echo_surfaces.surface(frame) is converted
+    assert r.scope_base.echo_surfaces.surface(frame) is converted
 
     r.draw(snap, None, 50.0, 102.0, echo_on=False, echo=[frame])
-    assert r._echo_surfaces._by_version == {}
+    assert r.scope_base.echo_surfaces._by_version == {}
 
 
 def test_touch_counts_once_as_a_click():
@@ -286,3 +286,96 @@ def test_label_is_placed_again_when_the_type_arrives_in_the_same_snapshot(render
     key_without_type = r._placed_key
     r.draw(Snapshot([replace(a, type="A320")], "T", 100.0), "a", 50.0, 100.1)
     assert r._placed_key != key_without_type
+
+
+def test_silhouette_cache_keeps_only_the_most_recent(renderer):
+    # cada silhueta recortada tem até 1 MB; guardar todas as já abertas
+    # chegava a ~71 MB num Pi de 1 GB ligado 24/7
+    import io
+
+    import pygame
+
+    from radClock.ui.card import SILHOUETTE_CACHE_SIZE, CardView
+
+    renderer(False)                                    # pygame e tela iniciados
+    surf = pygame.Surface((64, 64))
+    surf.fill((255, 255, 255), (8, 20, 48, 10))
+    buf = io.BytesIO()
+    pygame.image.save(surf, buf, "s.png")
+    loads = []
+
+    class FakeDB:
+        def silhouette_png(self, sil):
+            loads.append(sil)
+            return buf.getvalue()
+
+    view = CardView(pygame.display.get_surface(), FakeDB(), 240, 240, 200, 4.0)
+    for sil in range(10):
+        assert view._silhouette(sil) is not None
+    assert len(view._silhouette_cache) == SILHOUETTE_CACHE_SIZE
+    view._silhouette(9)                                # recente: vem do cache
+    view._silhouette(6)                                # o mais antigo guardado: idem
+    view._silhouette(10)                               # novo: sai o 7, não o 6
+    assert loads == list(range(11))
+    assert 6 in view._silhouette_cache and 7 not in view._silhouette_cache
+
+
+def test_panel_texts_are_not_rendered_again_every_frame(renderer):
+    # ~18 Font.render por quadro custavam ~7 ms no Pi 3: com o cache, um
+    # quadro igual ao anterior não renderiza texto nenhum
+    from radClock.core.fetcher import Snapshot
+    from radClock.core.model import Aircraft
+
+    class CountingFont:
+        def __init__(self, font):
+            self.font, self.renders = font, 0
+
+        def render(self, *args):
+            self.renders += 1
+            return self.font.render(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.font, name)
+
+    r = renderer(True)
+    panel = r.info_panel
+    fonts = [CountingFont(f) for f in (panel.font_large, panel.font_medium, panel.font_small)]
+    panel.font_large, panel.font_medium, panel.font_small = fonts
+    a = Aircraft(hex="a", lat=-23.0, lon=-45.8, alt_ft=10000, gs_kt=300, track=90,
+                 callsign="TST1", type="A320")
+    snap = Snapshot([a], "T", 100.0)
+    r.draw(snap, "a", 50.0, 100.0)
+    assert sum(f.renders for f in fonts) > 5           # 1º quadro: renderiza
+    before = sum(f.renders for f in fonts)
+    r.draw(snap, "a", 50.0, 100.0)
+    assert sum(f.renders for f in fonts) == before     # 2º quadro igual: só cache
+
+
+def test_panel_text_cache_is_bounded(renderer):
+    from radClock.ui.panel import TEXT_CACHE_MAX
+    panel = renderer(True).info_panel
+    for n in range(TEXT_CACHE_MAX * 3):
+        panel._text(panel.font_small, f"há {n} s", (255, 255, 255))
+    assert len(panel._text_cache) <= TEXT_CACHE_MAX
+
+
+def test_scope_base_is_rebuilt_only_when_range_or_echo_frame_changes(renderer):
+    import numpy as np
+
+    from radClock.core.echo import EchoFrame
+    r = renderer(True)
+    base = r.scope_base
+    builds = []
+    original = base._build_map
+    base._build_map = lambda rng: (builds.append(rng), original(rng))[1]
+    first = base.surface(50.0, None)
+    assert base.surface(50.0, None) is first             # mesmo alcance, sem eco: cache
+    frame = EchoFrame(np.zeros((r.side, r.side, 4), np.uint8), 50.0, 1000, 1)
+    with_echo = base.surface(50.0, frame)
+    assert with_echo is not first and builds == [50.0]   # eco novo: recompõe sem refazer o mapa
+    assert base.surface(50.0, frame) is with_echo
+    other_range = EchoFrame(frame.image, 25.0, 1000, 2)
+    base.surface(50.0, other_range)                      # eco de outro alcance: ignorado
+    assert base._base_key == (50.0, None) and builds == [50.0]
+    base.surface(100.0, None)
+    assert builds == [50.0, 100.0]                       # alcance novo: mapa refeito

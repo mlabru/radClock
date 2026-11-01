@@ -49,7 +49,7 @@ def test_writes_only_on_change_and_restores_on_exit(tmp_path):
     backlight.set_percent(10)                       # mesmo valor: não escreve de novo
     assert level(folder) == 77
     backlight.restore()
-    assert level(folder) == 200
+    assert level(folder) == 255                     # volta ao máximo (ver o próximo teste)
 
 
 def test_write_error_is_logged_once_and_never_raises(tmp_path, caplog):
@@ -62,3 +62,13 @@ def test_write_error_is_logged_once_and_never_raises(tmp_path, caplog):
     backlight.restore()
     assert sum("brilho" in record.message for record in caplog.records
                if record.levelname == "WARNING") == 1
+
+
+def test_restore_after_a_crash_left_the_screen_dim_goes_to_full_brightness(tmp_path):
+    # a instância anterior caiu com o brilho em 10 %: a nova lê 10 % na partida,
+    # e "voltar ao original" deixaria a tela escura ao parar o serviço
+    folder = make_device(tmp_path, max_level=255, level=26)
+    backlight = Backlight.find(str(folder))
+    backlight.set_percent(10)                       # mesmo nível: nada é escrito
+    backlight.restore()
+    assert level(folder) == 255

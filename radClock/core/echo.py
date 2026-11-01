@@ -347,6 +347,7 @@ class EchoFetcher(threading.Thread):
         self._frames: list[EchoFrame] = []
         self._error = ""
         self._requested_range_km: float | None = None     # None = pausado
+        self._logged_error = ""             # último erro escrito no log (só da thread do eco)
         self._wake = threading.Event()
         self._stop_event = threading.Event()
 
@@ -592,6 +593,19 @@ class EchoFetcher(threading.Thread):
         with self._lock:
             self._error = text
 
+    def _log_error_once(self, text: str, with_traceback: bool = False) -> None:
+        """Registra o erro só quando ele muda (como o Fetcher).
+
+        A tentativa se repete a cada RETRY_S: com a rede fora um dia inteiro,
+        logar toda vez daria ~1440 linhas iguais no journal.
+        """
+        if text != self._logged_error:
+            if with_traceback:
+                log.exception("eco: %s", text)
+            else:
+                log.warning("eco: %s", text)
+        self._logged_error = text
+
     def _work_once(self, range_km: float) -> float:
         """Uma volta de trabalho. Retorno: quantos segundos dormir depois."""
         try:
@@ -599,13 +613,16 @@ class EchoFetcher(threading.Thread):
                 self._refresh_metadata()
             self._build_frames(range_km)
         except SourceError as e:
-            log.warning("eco: %s", e)
+            self._log_error_once(str(e))
             self._set_error(str(e))
             return RETRY_S
         except Exception:               # noqa: BLE001 -- a thread não pode morrer
-            log.exception("eco: erro interno")
+            self._log_error_once("erro interno", with_traceback=True)
             self._set_error("erro interno")
             return RETRY_S
+        if self._logged_error:
+            log.info("eco: voltou")
+            self._logged_error = ""
         self._set_error("")
         until_refresh_s = self.cfg.refresh_s - (time.monotonic() - self._metadata_at)
         return max(MIN_SLEEP_S, until_refresh_s)

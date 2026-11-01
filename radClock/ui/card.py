@@ -10,7 +10,9 @@ A silhueta acende e apaga com o feixe, como os alvos. Na primeira volta depois
 de abrir a ficha, só aparece o que o feixe já varreu.
 
 Caches (não remova sem medir no Pi):
-* a silhueta recortada, por número de desenho (``_silhouette_cache``);
+* a silhueta recortada, por número de desenho (``_silhouette_cache``), só
+  das últimas SILHOUETTE_CACHE_SIZE: cada uma ocupa até 1 MB (512x512 RGBA) e
+  guardar todas as já abertas chegava a ~71 MB num Pi de 1 GB ligado 24/7;
 * a silhueta reescalada, por (desenho, tamanho): reescalar o original de
   512 px a cada quadro custava ~1 ms no PC (~10 no Pi).
 
@@ -23,6 +25,7 @@ Os textos da ficha (modelo, dimensões, operador) ficam no painel: ver
 from __future__ import annotations
 
 import io
+from collections import OrderedDict
 from math import ceil, cos, hypot, radians, sin
 
 import numpy as np
@@ -37,6 +40,7 @@ UNSCALED_WIDTH = 0.8    # fora de escala: largura em fração do raio do escopo
 SCALE_BAR_M = 10        # comprimento da barra de escala
 SCALE_BAR_UP_PX = 70    # a barra fica acima do "S" e do rótulo "km"
 REVEAL_STEP_DEG = 5     # resolução da "fatia de pizza" da primeira volta
+SILHOUETTE_CACHE_SIZE = 4   # silhuetas recortadas guardadas (as mais recentes)
 
 
 class CardView:
@@ -70,7 +74,8 @@ class CardView:
         # ficha aberta: hex da aeronave e instante em que abriu (animação da 1ª volta)
         self._card_hex: str | None = None
         self._opened_at = 0.0
-        self._silhouette_cache: dict[int, pygame.Surface | None] = {}
+        # mais recente no fim; a mais antiga sai quando passa do limite
+        self._silhouette_cache: OrderedDict[int, pygame.Surface | None] = OrderedDict()
         self._scaled_silhouette: pygame.Surface | None = None
         self._scaled_silhouette_key: tuple | None = None
 
@@ -141,9 +146,12 @@ class CardView:
             Superfície RGBA, ou None se a base não tem imagem válida.
         """
         if sil in self._silhouette_cache:
+            self._silhouette_cache.move_to_end(sil)
             return self._silhouette_cache[sil]
         surface = self._load_silhouette(sil)
         self._silhouette_cache[sil] = surface
+        if len(self._silhouette_cache) > SILHOUETTE_CACHE_SIZE:
+            self._silhouette_cache.popitem(last=False)
         return surface
 
     def _load_silhouette(self, sil: int) -> pygame.Surface | None:

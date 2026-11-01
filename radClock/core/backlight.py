@@ -28,10 +28,15 @@ class Backlight:
     Uso: ``Backlight.find(cfg.display.backlight)`` uma vez; depois
     ``set_percent`` a cada quadro (só escreve quando o valor muda) e
     ``restore`` ao sair, para não deixar a tela escura sem o app.
+
+    Por que ``restore`` volta ao máximo, e não ao valor lido na partida: se o
+    app cai (crash, watchdog) com o brilho em 10 %, a instância seguinte lê
+    10 % na partida. Guardar esse valor como "original" deixaria a tela
+    escura ao parar o serviço, sem o app para mudar o brilho.
     """
 
     def __init__(self, folder: Path):
-        """Lê o máximo e o valor atual (este fica guardado para ``restore``).
+        """Lê o máximo e o valor atual (este só para o log e para não reescrever).
 
         Parâmetros:
             folder: pasta do dispositivo, ex. /sys/class/backlight/10-0045.
@@ -41,8 +46,8 @@ class Backlight:
         """
         self.folder = folder
         self.max_level = int((folder / "max_brightness").read_text())
-        self.original_level = int((folder / "brightness").read_text())
-        self._written_level = self.original_level
+        self.start_level = int((folder / "brightness").read_text())
+        self._written_level = self.start_level
         self._failed = False            # já avisou no log que não consegue escrever
 
     @classmethod
@@ -73,7 +78,7 @@ class Backlight:
             log.warning("brilho: backlight %s ilegível (%s), ajuste BRILHO oculto", folder, error)
             return None
         log.info("brilho: %s (máximo %d, atual %d)", folder, backlight.max_level,
-                 backlight.original_level)
+                 backlight.start_level)
         return backlight
 
     def level_for(self, percent: int) -> int:
@@ -89,8 +94,8 @@ class Backlight:
         self._write(self.level_for(percent))
 
     def restore(self) -> None:
-        """Volta ao brilho que estava antes do app abrir."""
-        self._write(self.original_level)
+        """Volta ao brilho máximo, para a tela não ficar escura sem o app."""
+        self._write(self.max_level)
 
     def _write(self, level: int) -> None:
         if level == self._written_level or self._failed:

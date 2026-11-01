@@ -1,6 +1,6 @@
 """Símbolos de carta dos pontos do mapa (aeroporto, VOR, NDB, fixo...).
 
-Usados uma vez por alcance, quando ``Renderer._build_map`` desenha o mapa na
+Usados uma vez por alcance, quando ``ScopeBase._build_map`` (scopebase.py) desenha o mapa na
 superfície em cache; nunca a cada quadro.
 """
 from __future__ import annotations

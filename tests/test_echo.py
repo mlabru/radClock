@@ -261,3 +261,34 @@ def test_bad_tile_leaves_the_cache_and_is_downloaded_again(png_tile):
         assert rv.tiles.count(bad_url[0]) == 2                  # baixado de novo
     finally:
         f.stop()
+
+
+def test_repeated_echo_error_is_logged_once_and_recovery_once(png_tile, caplog):
+    # a tentativa se repete a cada RETRY_S: um dia sem rede eram ~1440 linhas
+    import logging
+
+    from radClock.core.net import SourceError
+    rv = FakeRainViewer(png_tile)
+    f = make_fetcher(rv, frames=1)
+    offline = [True]
+
+    def get_json(url):
+        if offline[0]:
+            raise SourceError("sem rede")
+        return rv.get_json(url)
+
+    f._http_get_json = get_json
+    try:
+        with caplog.at_level(logging.INFO, logger="radClock.core.echo"):
+            for _ in range(5):
+                f._metadata_at = float("-inf")             # força a consulta
+                f._work_once(25.0)
+            offline[0] = False
+            f._metadata_at = float("-inf")
+            f._work_once(25.0)
+        messages = [r.getMessage() for r in caplog.records]
+        assert messages.count("eco: sem rede") == 1
+        assert messages.count("eco: voltou") == 1
+        assert f.error == ""
+    finally:
+        f.stop()

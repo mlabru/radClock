@@ -88,23 +88,23 @@ def test_map_symbols_and_labels_drawn_inside_circle(monkeypatch, tmp_path):
         r = Renderer(screen, cfg, proj, layers, Tracker(proj, cfg.radar),
                      AircraftDB("/nao/existe.db"), AlarmClock("UTC"))
         placed = {}
-        import radClock.ui.render as render_mod
-        orig = render_mod.place
+        import radClock.ui.scopebase as scopebase_mod
+        orig = scopebase_mod.place
 
         def spy(*a, **kw):
             out = orig(*a, **kw)
             placed.update(out)
             return out
 
-        monkeypatch.setattr(render_mod, "place", spy)
-        r._build_map(25.0)
+        monkeypatch.setattr(scopebase_mod, "place", spy)
+        r.scope_base._build_map(25.0)
         assert len(placed) == 2                       # LONGE está fora do alcance
         r2 = r.r_px ** 2
         for pl in placed.values():
             for x, y in (pl.rect.topleft, pl.rect.bottomright, pl.rect.topright):
                 assert (x - r.cx) ** 2 + (y - r.cy) ** 2 <= r2
         placed.clear()
-        r._build_map(100.0)                           # acima de label_range_km: sem rótulos
+        r.scope_base._build_map(100.0)                           # acima de label_range_km: sem rótulos
         assert placed == {}
     finally:
         pygame.quit()

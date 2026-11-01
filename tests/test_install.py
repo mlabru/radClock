@@ -47,3 +47,18 @@ def test_db_from_the_source_still_replaces_the_installed_one(trees):
     (source / "data" / "aircraft.db").write_text("base nova")
     copy_tree(source, installed)
     assert (installed / "data" / "aircraft.db").read_text() == "base nova"
+
+
+@pytest.mark.parametrize("generator, ok, shown", [
+    ("printf 'cache hit a\\ncache hit b\\n'", True, ""),          # tudo do cache: não é erro
+    ("printf 'cache hit a\\nbaixando x\\n'", True, "baixando x\n"),
+    ("printf 'cache hit a\\n'; exit 3", False, ""),              # o gerador falhou: é erro
+])
+def test_data_generator_output_filter(generator, ok, shown):
+    # com pipefail, "grep -v" sem nenhuma linha restante sai com 1 e o
+    # "radClock.sh data" acusava falha mesmo com a geração certa
+    result = subprocess.run(
+        ["bash", "-c", 'source "$1" && { (eval "$2") | hide_cache_hits || exit 9; }',
+         "bash", str(SCRIPT), generator], capture_output=True, text=True)
+    assert (result.returncode == 0) is ok
+    assert result.stdout == shown

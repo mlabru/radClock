@@ -168,6 +168,13 @@ cmd_smoke() {
 }
 
 # ------------------------------------------------------------------------ dados
+hide_cache_hits() {                         # filtro: tira do log as linhas "cache hit"
+    # o grep sai com 1 quando não sobra nenhuma linha (tudo veio do cache); com
+    # pipefail isso derrubava o "data" mesmo com a geração certa. O "|| true"
+    # vale só para o grep: um erro do gerador continua falhando o pipeline.
+    grep -v "cache hit" || true
+}
+
 cmd_data() {
     local cfg="$ROOT/config.dev.toml" db=1 maps=1
     while [[ $# -gt 0 ]]; do
@@ -194,12 +201,13 @@ print(c.station.lat, c.station.lon, max(c.radar.ranges_km), int(c.network.strict
         py "$ROOT/tools/make_local_silhouettes.py"
         say "data/aircraft.db (SVG do pw-silhouettes a 512 px; precisa de internet)"
         py "$ROOT/tools/make_aircraft_db.py" --sqlite --svg --size 512 --out "$ROOT/data/aircraft.db" \
-            "${tls[@]}" | grep -v "cache hit" || die "make_aircraft_db falhou"
+            "${tls[@]}" | hide_cache_hits || die "make_aircraft_db falhou"
     fi
     if [[ $maps == 1 ]]; then
         say "maps/ para $lat,$lon, raio ${radius} km (Natural Earth + OurAirports)"
         (cd "$ROOT" && py tools/make_map.py --lat "$lat" --lon "$lon" --radius "$radius" \
-            --states --rivers --geojson-dir maps "${tls[@]}" | grep -v "cache hit")
+            --states --rivers --geojson-dir maps "${tls[@]}" | hide_cache_hits) \
+            || die "make_map falhou"
         warn "confira maps/layers.toml e copie os [[map.layers]] para o seu config"
     fi
 }

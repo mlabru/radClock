@@ -43,6 +43,7 @@ CLOCK_MARGIN_PX = 6         # do botão do relógio até a borda do painel
 CLOCK_PAD_PX = 6            # dos dígitos até a borda do botão
 FOOTER_MARGIN_PX = 4        # espaço livre sob o texto do rodapé
 SEPARATOR_MARGIN_PX = 5     # acima e abaixo da linha que separa estado e selecionado
+TEXT_CACHE_MAX = 300        # textos guardados; passou disso, o cache recomeça vazio
 
 
 def _format_value(value: float | None, unit: str, decimals: int = 1) -> str:
@@ -93,6 +94,10 @@ class Panel:
         self._clock_font = self._fit_clock_font()
         self._clock_text_key: tuple[str, Color] | None = None
         self._clock_surface: pygame.Surface | None = None
+        # demais textos do painel, por (fonte, texto, cor): a maioria se repete
+        # quadro a quadro (botões, alcance, rodapé, detalhes que mudam 1x/s);
+        # renderizar ~18 textos por quadro custava ~7 ms no Pi 3
+        self._text_cache: dict[tuple[pygame.font.Font, str, Color], pygame.Surface] = {}
 
         # estado do último draw() (o Renderer passa a cada quadro)
         self.options = DisplayOptions()
@@ -289,10 +294,10 @@ class Panel:
         self._draw_rounded_button(rect, BTN_BG, 6)
         x = panel.x + PANEL_TEXT_X_PX
         for text, color in parts:
-            surface = self.font_medium.render(text, True, color)
+            surface = self._text(self.font_medium, text, color)
             self.screen.blit(surface, (x, y + 1))
             x += surface.get_width()
-        arrow = self.font_medium.render(">", True, DIM)
+        arrow = self._text(self.font_medium, ">", DIM)
         self.screen.blit(arrow, (rect.right - arrow.get_width() - 8, y + 1))
         self._source_button = rect
         return rect.bottom + 4
@@ -366,7 +371,7 @@ class Panel:
         "-" e "+", o alcance atual em km. Com a chuva ligada, o botão CHUVA
         tem uma segunda linha pequena com o estado e a idade do eco.
         """
-        text = self.font_large.render(f"{rng:g} km", True, TXT)
+        text = self._text(self.font_large, f"{rng:g} km", TXT)
         self.screen.blit(text, text.get_rect(center=self._range_label.center))
 
         labels = (("range_down", "-"), ("range_up", "+"), ("settings", "AJUSTES"),
@@ -377,7 +382,7 @@ class Panel:
                 continue
             is_on = name == "echo" and echo_on
             self._draw_rounded_button(rect, BTN_ON if is_on else BTN_BG, 8)
-            text = self.font_large.render(label, True, TXT)
+            text = self._text(self.font_large, label, TXT)
             if name == "echo" and echo_on:
                 self._draw_two_line_label(rect, text, *self._echo_note(rng, wall_now, echo,
                                                                        echo_err))
@@ -388,7 +393,7 @@ class Panel:
                              color: Color) -> None:
         """Rótulo do botão em duas linhas: título grande e nota pequena embaixo,
         o par centrado no botão."""
-        note_surface = self.font_small.render(note, True, color)
+        note_surface = self._text(self.font_small, note, color)
         total_height = title.get_height() + note_surface.get_height()
         top = rect.centery - total_height // 2
         self.screen.blit(title, title.get_rect(midtop=(rect.centerx, top)))
@@ -405,7 +410,7 @@ class Panel:
         """
         y = self.rect.bottom - self.footer_height
         if credits:
-            text = self.font_small.render(" · ".join(credits), True, ECHO_TXT)
+            text = self._text(self.font_small, " · ".join(credits), ECHO_TXT)
             self.screen.blit(text, (self.rect.x + PANEL_TEXT_X_PX, y))
 
         if self._clock_unsynced(now):
@@ -414,7 +419,7 @@ class Panel:
             note, color = next_alarm_text(self.clock), SELECTED
         if not note:
             return
-        text = self.font_small.render(note, True, color)
+        text = self._text(self.font_small, note, color)
         self.screen.blit(text, (self.rect.right - PANEL_TEXT_X_PX - text.get_width(), y))
 
     # ================================================= selecionado / ficha
@@ -525,19 +530,37 @@ class Panel:
         Retorno:
             y da próxima linha do painel.
         """
-        text = self.font_medium.render(button_label, True, TXT)
+        text = self._text(self.font_medium, button_label, TXT)
         rect = pygame.Rect(0, y, max(text.get_width() + 20, 90), text.get_height() + 12)
         rect.right = self.rect.right - 10
         self._draw_rounded_button(rect, BTN_ON if on else BTN_BG, 6)
         self.screen.blit(text, text.get_rect(center=rect.center))
         self._card_button = rect
 
-        title_surface = self.font_large.render(title, True, SELECTED)
+        title_surface = self._text(self.font_large, title, SELECTED)
         title_y = rect.centery - title_surface.get_height() // 2
         self.screen.blit(title_surface, (self.rect.x + PANEL_TEXT_X_PX, title_y))
         return rect.bottom + 4
 
     # ========================================================== auxiliares
+    def _text(self, font: pygame.font.Font, text: str, color: Color) -> pygame.Surface:
+        """Texto renderizado, com cache por (fonte, texto, cor).
+
+        A superfície devolvida é compartilhada: só pode ser desenhada (blit),
+        nunca alterada. O cache é esvaziado ao passar de TEXT_CACHE_MAX
+        (textos que mudam sempre, como a idade da fonte, não o fazem crescer
+        sem fim).
+        """
+        key = (font, text, color)
+        surface = self._text_cache.get(key)
+        if surface is not None:
+            return surface
+        if len(self._text_cache) >= TEXT_CACHE_MAX:
+            self._text_cache.clear()
+        surface = font.render(text, True, color)
+        self._text_cache[key] = surface
+        return surface
+
     def _panel_text(self, text: str, y: int, font: pygame.font.Font | None = None,
                     color: Color = TXT) -> int:
         """
@@ -545,7 +568,7 @@ class Panel:
         """
         if font is None:
             font = self.font_medium
-        surface = font.render(text, True, color)
+        surface = self._text(font, text, color)
         self.screen.blit(surface, (self.rect.x + PANEL_TEXT_X_PX, y))
         return y + surface.get_height() + 2
 
@@ -556,7 +579,7 @@ class Panel:
         """
         if font is None:
             font = self.font_medium
-        surface = font.render(text, True, color)
+        surface = self._text(font, text, color)
         self.screen.blit(surface, (self.rect.right - PANEL_TEXT_X_PX - surface.get_width(), y))
 
     def _draw_rounded_button(self, rect: pygame.Rect, fill: Color, radius: int) -> None:
