@@ -24,6 +24,14 @@ desligado (não toca), e salto para trás não repete (``_fired_on`` guarda a
 data em que cada alarme tocou). ``clock_synced()`` diz se o NTP já acertou o
 relógio, para a tela avisar.
 
+Contas de tempo são feitas em UTC
+---------------------------------
+Somar ou subtrair ``timedelta`` em datetimes do MESMO fuso (ZoneInfo) usa a
+hora de parede, não o tempo real: na noite em que o horário de verão começa,
+"01:58 + 5 min" dá 02:03, uma hora que nem existe, e a diferença entre 01:58 e
+03:03 dá 65 min em vez de 5. Por isso soneca e saltos são calculados em UTC e
+só convertidos para o fuso local na hora de comparar com HH:MM do alarme.
+
 Soneca
 ------
 Enquanto toca, ``snooze_now()`` cala e marca o mesmo alarme para daqui a N
@@ -228,14 +236,17 @@ class AlarmClock:
         """
         if previous is None:
             return [local_now]
-        elapsed_s = (local_now - previous).total_seconds()
+        # em UTC: no mesmo fuso a diferença seria em hora de parede e um
+        # quadro travado na virada do horário de verão "duraria" 1 h a mais
+        previous_utc = previous.astimezone(UTC)
+        now_utc = local_now.astimezone(UTC)
+        elapsed_s = (now_utc - previous_utc).total_seconds()
         if not SECONDS_PER_MINUTE <= elapsed_s <= CATCHUP_S:
             return [local_now]
 
         minutes = []
-        minute = previous.replace(second=0, microsecond=0) + timedelta(minutes=1)
-        while minute <= local_now:
-            # o offset do fuso pode mudar no meio do salto (horário de verão)
+        minute = previous_utc.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        while minute <= now_utc:
             minutes.append(minute.astimezone(self.tz))
             minute += timedelta(minutes=1)
         return minutes
@@ -266,7 +277,9 @@ class AlarmClock:
         """Cala o alarme que está tocando e marca a soneca para daqui a ``minutes``."""
         if self.ringing is None:
             return
-        snooze_until = self.now(utc) + timedelta(minutes=minutes)
+        # em UTC: somado à hora local, a soneca atravessando o fim do horário
+        # de verão tocaria 1 h depois do previsto
+        snooze_until = self.now(utc).astimezone(UTC) + timedelta(minutes=minutes)
         self.snooze = (self.ringing, snooze_until)
         self.ringing = None
 

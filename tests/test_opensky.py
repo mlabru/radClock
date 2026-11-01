@@ -303,3 +303,40 @@ def test_fill_type_replaces_only_the_selected():
     assert out.aircraft[1].reg == "PP-XXX" and out.updated == 5.0   # matrícula do dado vale
     assert _fill_type(snap, None, Fake()) is snap
     assert _fill_type(out, "b", Fake()) is out                      # já tem tipo
+
+
+def test_after_a_pause_one_isolated_failure_is_tolerated_again():
+    # antes o contador só zerava com sucesso: na volta da pausa (contador em
+    # 2), uma única falha já pausava mais 10 min
+    srv = Server()
+    src = srv.source()
+    srv.states_errors = [SourceError("timeout")] * 2
+    for _ in range(2):
+        with pytest.raises(SourceError):
+            src.fetch()
+    srv.now += COOLDOWN_S + 1
+    srv.states_errors = [SourceError("timeout")]
+    with pytest.raises(SourceError, match="timeout"):
+        src.fetch()
+    assert len(src.fetch()) == 1                       # isolada: não pausou
+
+
+@pytest.mark.parametrize("body", [b"<html>manutencao</html>", b"[]", b'"texto"'])
+def test_200_that_is_not_the_expected_json_counts_as_failure(body):
+    # sem isto o OpenSky nunca pausava e seguia gastando créditos
+    srv = Server()
+    src = srv.source()
+    original = srv.request
+
+    def bad_body(url, data=None, headers=None, timeout=10.0):
+        if url == TOKEN_URL:
+            return original(url, data, headers, timeout)
+        srv.calls.append((url, headers or {}))
+        return body, {}
+
+    src._request = bad_body
+    for _ in range(2):
+        with pytest.raises(SourceError):
+            src.fetch()
+    with pytest.raises(SourceError, match="em espera"):
+        src.fetch()

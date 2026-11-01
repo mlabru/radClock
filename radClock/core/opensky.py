@@ -15,7 +15,9 @@ dia voltar): o OpenSky fica parado esse tempo e a tela usa a reserva.
 
 Falhas: como no firmware, quando o OpenSky falha a tela passa para uma API
 gratuita (`fallback`) por COOLDOWN_S e depois tenta de novo. Uma falha
-isolada de rede não conta; duas seguidas, sim. Credencial recusada espera
+isolada (rede, ou resposta que não é o JSON esperado) não conta; duas
+seguidas, sim. A contagem recomeça do zero depois de cada pausa: uma falha
+isolada logo após a volta também é tolerada. Credencial recusada espera
 AUTH_COOLDOWN_S, porque não vai melhorar sozinha.
 
 O OpenSky não informa o tipo da aeronave: ver lookup.TypeLookup.
@@ -317,6 +319,19 @@ class OpenSkySource:
         self._pause_reason = reason
         log.warning("OpenSky: %s -- usando a reserva por %.0f min", reason, seconds / 60)
 
+    def _register_failure(self) -> None:
+        """Conta uma falha; a cada FAILURES_BEFORE_PAUSE seguidas, pausa.
+
+        O contador zera ao pausar: sem isso, depois da primeira pausa uma única
+        falha isolada já pausaria de novo por 10 min (o contador só zerava
+        com sucesso).
+        """
+        self._consecutive_failures += 1
+        if self._consecutive_failures < FAILURES_BEFORE_PAUSE:
+            return
+        self._pause(COOLDOWN_S, f"{self._consecutive_failures} falhas seguidas")
+        self._consecutive_failures = 0
+
     def _read_remaining_credits(self, headers) -> None:
         """Atualiza `remaining` pelo cabeçalho X-Rate-Limit-Remaining, se houver."""
         if headers is None:
@@ -329,7 +344,10 @@ class OpenSkySource:
         """Consulta o OpenSky.
 
         Fluxo: em pausa -> erro imediato (o Fetcher usa a reserva); senão
-        baixa os estados, atualiza o saldo de créditos e converte.
+        baixa os estados, atualiza o saldo de créditos e converte. Só uma
+        resposta convertida com sucesso zera a contagem de falhas: um 200 com
+        página HTML (manutenção) também é falha, senão o OpenSky nunca
+        pausaria e seguiria gastando créditos.
 
         Retorno: lista de Aircraft.
         Exceções:
@@ -349,14 +367,16 @@ class OpenSkySource:
             self._pause(AUTH_COOLDOWN_S, str(error))
             raise SourceError(str(error)) from error
         except SourceError:
-            self._consecutive_failures += 1
-            if self._consecutive_failures >= FAILURES_BEFORE_PAUSE:
-                self._pause(COOLDOWN_S, f"{self._consecutive_failures} falhas seguidas")
+            self._register_failure()
             raise
-        self._consecutive_failures = 0
         self._read_remaining_credits(headers)
         try:
-            document = json.loads(data)
+            aircraft = parse_states(json.loads(data))
         except ValueError as error:
+            self._register_failure()
             raise SourceError(f"JSON inválido: {error}") from error
-        return parse_states(document)
+        except SourceError:
+            self._register_failure()
+            raise
+        self._consecutive_failures = 0
+        return aircraft

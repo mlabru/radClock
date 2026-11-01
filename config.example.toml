@@ -74,7 +74,7 @@ fallback = "adsb.lol"   # API gratuita enquanto o OpenSky falha ("" = nenhuma)
 [echo]               # ecos de chuva da RainViewer (precisa de internet)
 enabled = false
 opacity = 0.6
-refresh_s = 300      # um quadro novo sai a cada 10 min
+refresh_s = 300      # um quadro novo sai a cada 10 min (mínimo 60)
 frames = 1           # 1 = só o quadro atual; >1 = animação dos últimos N (10 min cada, máx 13)
 frame_s = 0.5        # com animação: segundos por quadro
 hold_s = 2           # com animação: pausa no quadro mais novo

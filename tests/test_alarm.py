@@ -229,3 +229,25 @@ def test_second_tap_after_snooze_does_not_reach_the_clock_screen():
     now[0] += 5.0
     RadarApp._handle_event(app, tap)
     assert seen == [tap]
+
+
+def test_snooze_across_dst_end_rings_after_the_real_minutes():
+    # New York, 01/11/2026: às 02:00 EDT o relógio volta para 01:00 EST.
+    # Somada à hora local, uma soneca de 9 min às 01:55 EDT tocava 1h09 depois.
+    c = clock(Alarm(True, 1, 55, set()), tz="America/New_York")
+    rang_at = datetime(2026, 11, 1, 5, 55, tzinfo=UTC)          # 01:55 EDT
+    assert c.check(rang_at) == 0
+    c.ringing = 0
+    c.snooze_now(9, rang_at)
+    assert c.check(rang_at + timedelta(minutes=8)) is None
+    assert c.check(rang_at + timedelta(minutes=9)) == 0
+
+
+def test_frame_stall_across_dst_start_still_catches_the_skipped_minute():
+    # New York, 08/03/2026: às 02:00 EST o relógio pula para 03:00 EDT.
+    # Um travamento real de 5 min (01:58 -> 03:03) era medido como 65 min,
+    # acima de CATCHUP_S, e o alarme das 03:01 se perdia.
+    c = clock(Alarm(True, 3, 1, set()), tz="America/New_York")
+    before = datetime(2026, 3, 8, 6, 58, tzinfo=UTC)            # 01:58 EST
+    assert c.check(before) is None
+    assert c.check(before + timedelta(minutes=5)) == 0          # 03:03 EDT

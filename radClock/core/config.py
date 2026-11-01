@@ -244,6 +244,9 @@ OPENSKY_MIN_INTERVAL_S = 5.0        # o OpenSky só atualiza os estados a cada 5
 OPENSKY_MAX_RADIUS_KM = 1000.0
 API_MIN_INTERVAL_S = 1.0            # limite de taxa das APIs públicas
 WEATHER_MIN_REFRESH_S = 300.0
+# a RainViewer publica um quadro a cada 10 min; com 0 o app pediria a lista
+# de quadros uma vez por segundo (86 400 pedidos por dia, além dos tiles)
+ECHO_MIN_REFRESH_S = 60.0
 ECHO_MAX_FRAMES = 13                # a RainViewer guarda só 2 h de quadros
 ECHO_MIN_FRAME_S = 0.1
 SNOOZE_MAX_MIN = 60
@@ -539,7 +542,10 @@ def _validate_weather(weather: WeatherCfg) -> None:
 
 
 def _validate_echo(echo: EchoCfg) -> None:
-    """Número de quadros, tempos da animação e opacidade."""
+    """Intervalo de consulta, número de quadros, tempos da animação e opacidade."""
+    if echo.refresh_s < ECHO_MIN_REFRESH_S:
+        raise ValueError(f"[echo] refresh_s deve ser >= {ECHO_MIN_REFRESH_S:.0f} s "
+                         "(a RainViewer publica um quadro a cada 10 min)")
     if not 1 <= echo.frames <= ECHO_MAX_FRAMES:
         raise ValueError("[echo] frames deve estar entre 1 e 13 (a RainViewer guarda 2 h)")
     if echo.frame_s < ECHO_MIN_FRAME_S or echo.hold_s < 0:

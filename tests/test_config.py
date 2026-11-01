@@ -25,6 +25,8 @@ def test_shipped_configs_load(preset):
     ("[api]\nprovider = 'custom'\nurl = 'http://x/{lat}/{raio}'\n", "url inválida"),
     ("[api]\nprovider = 'custom'\nurl = 'http://x/{lat'\n", "url inválida"),
     ("[map]\ncamadas = []\n", r"\[map\] chaves desconhecidas"),
+    ("[echo]\nrefresh_s = 0\n", r"\[echo\] refresh_s deve ser >= 60"),
+    ("[echo]\nrefresh_s = 59.9\n", r"\[echo\] refresh_s deve ser >= 60"),
 ])
 def test_bad_values_are_errors(tmp_path, body, msg):
     f = tmp_path / "c.toml"
