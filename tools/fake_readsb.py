@@ -4,7 +4,7 @@
 Serve para desenvolver a tela sem dongle. Os dados são fictícios (hex na faixa
 0xF0xxxx, callsigns TST...). A gravação é atômica (tmp + rename), como no readsb.
 
-    python tools/fake_readsb.py --out /tmp/radclock/aircraft.json
+    python tools/fake_readsb.py --out /tmp/radClock/aircraft.json
 """
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def _traffic(lat0: float, lon0: float, t: float) -> list[dict]:
 def main() -> None:
     """Grava o aircraft.json uma vez por segundo até Ctrl+C."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--out", type=Path, default=Path("/tmp/radclock/aircraft.json"))
+    ap.add_argument("--out", type=Path, default=Path("/tmp/radClock/aircraft.json"))
     ap.add_argument("--lat", type=float, default=-23.21)
     ap.add_argument("--lon", type=float, default=-45.87)
     args = ap.parse_args()

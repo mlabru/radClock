@@ -28,9 +28,8 @@ import math
 import time
 import urllib.parse
 from collections.abc import Callable
-from pathlib import Path
 
-from radClock.core.config import OpenSkyCfg
+from radClock.core.config import OpenSkyCfg, read_opensky_credentials
 from radClock.core.model import Aircraft, number_or_none
 from radClock.core.net import HttpStatus, RateLimited, SourceError, http_request
 
@@ -85,11 +84,7 @@ def load_credentials(cfg: OpenSkyCfg) -> tuple[str, str]:
     """
     if not cfg.credentials:
         return cfg.client_id, cfg.client_secret
-    try:
-        document = json.loads(Path(cfg.credentials).read_text(encoding="utf-8"))
-        return str(document["clientId"]), str(document["clientSecret"])
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise ValueError(f"[opensky] credentials {cfg.credentials}: {error}") from error
+    return read_opensky_credentials(cfg.credentials)
 
 
 def bbox(lat: float, lon: float, radius_km: float) -> tuple[float, float, float, float]:

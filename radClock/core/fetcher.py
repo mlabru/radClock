@@ -178,12 +178,11 @@ class Fetcher(threading.Thread):
             primary_error = f"{self.primary.name}: {error}"
             self._log_once(primary_error)
         except Exception as error:      # noqa: BLE001 -- a thread não pode morrer
-            # defeito, não falha de rede (JSON com formato inesperado, por
-            # exemplo): traceback no log uma vez e segue tentando
-            internal_error = f"erro interno: {type(error).__name__}: {error}"
-            self._log_once(internal_error, with_traceback=True)
-            self._fail(internal_error)
-            return self.interval_s
+            # defeito no programa, não falha de rede: traceback no log uma vez
+            # e, como numa falha comum, a reserva assume enquanto isso
+            primary_error = (f"{self.primary.name}: erro interno: "
+                             f"{type(error).__name__}: {error}")
+            self._log_once(primary_error, with_traceback=True)
 
         if self.fallback is None:
             self._fail(primary_error)

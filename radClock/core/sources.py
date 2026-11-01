@@ -68,11 +68,13 @@ class ReadsbSource:
         """Lê as aeronaves atuais.
 
         Retorno: lista de Aircraft.
-        Exceções: SourceError se não deu para ler ou se o arquivo está parado.
+        Exceções: SourceError se não deu para ler, se o JSON tem formato
+        inesperado ou se o arquivo está parado.
         """
         document = self._read_document()
+        aircraft = _parse_document(document)
         self._check_not_frozen(document)
-        return parse_aircraft_json(document)
+        return aircraft
 
 
 class ApiSource:
@@ -132,7 +134,8 @@ class ApiSource:
             # texto fixo (sem os segundos restantes) para o log não repetir a cada ciclo
             raise SourceError("em espera (backoff)")
         try:
-            document = self._get(self.url)
+            # formato inesperado também conta como falha (e leva ao backoff)
+            aircraft = _parse_document(self._get(self.url))
         except RateLimited:
             self._back_off("limite de taxa (429)")
             raise
@@ -143,5 +146,16 @@ class ApiSource:
             raise
         self._consecutive_failures = 0
         self._penalty = self.BACKOFF_MIN_S
-        return parse_aircraft_json(document)
+        return aircraft
 
+
+def _parse_document(document: object) -> list[Aircraft]:
+    """``parse_aircraft_json`` com o erro de formato virando SourceError.
+
+    Assim o Fetcher trata um JSON estranho como falha da fonte (tenta a
+    reserva, mostra o erro no painel) e não como defeito do programa.
+    """
+    try:
+        return parse_aircraft_json(document)
+    except ValueError as error:
+        raise SourceError(str(error)) from error

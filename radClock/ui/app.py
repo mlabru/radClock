@@ -52,7 +52,7 @@ from radClock.core.tracks import Tracker
 from radClock.core.watchdog import Watchdog
 from radClock.core.weather import WeatherFetcher
 from radClock.ui.audio import CONFLICT_BEEPS, MIXER_BUFFER, Buzzer
-from radClock.ui.clockui import ClockScreen, draw_ringing, ringing_hit
+from radClock.ui.clockui import ClockScreen, RingingBanner, TapGuard, ringing_hit
 from radClock.ui.echoview import decode_png
 from radClock.ui.render import Renderer
 from radClock.ui.settingsui import SettingsScreen
@@ -305,6 +305,7 @@ class RadarApp:
         self.alarm_buzzer = Buzzer(cfg.clock.sound, cfg.clock.volume)
         self.conflict_buzzer = self._create_conflict_buzzer()
         self.clock_screen = ClockScreen(self.screen, self.alarms)
+        self.ringing_banner = RingingBanner()
         self.clock_open = False
         self.backlight = Backlight.find(cfg.display.backlight)
         self.settings_screen = SettingsScreen(self.screen,
@@ -313,6 +314,7 @@ class RadarApp:
                                               brightness_available=self.backlight is not None)
         self.settings_open = False
         self.sound_test_until = 0.0     # fim do "TESTAR" som (0 = sem teste)
+        self.tap_guard = TapGuard()     # toque logo após parar o alarme: ignorado
 
         self.echo = self._start_echo()
         self.echo_on = self.echo is not None and self.state.get("echo_on", bool, True)
@@ -505,6 +507,7 @@ class RadarApp:
     def _stop_ringing(self) -> None:
         self.alarms.ringing = None
         self.alarm_buzzer.stop()
+        self.tap_guard.arm()
 
     def _snooze(self) -> None:
         """
@@ -512,6 +515,7 @@ class RadarApp:
         """
         self.alarms.snooze_now(self.cfg.clock.snooze_min)
         self.alarm_buzzer.stop()
+        self.tap_guard.arm()
         snooze_end = self.alarms.snooze[1].astimezone(self.alarms.tz)
         log.info("soneca até %s", f"{snooze_end:%H:%M}")
         self._save_clock()
@@ -533,11 +537,16 @@ class RadarApp:
         tela do relógio, se aberta; por fim teclado e toque no radar.
         """
         is_key = event.type == pygame.KEYDOWN
-        is_click = event.type == pygame.MOUSEBUTTONDOWN
+        # só o botão esquerdo (e o toque, que chega como ele): a roda do mouse
+        # também gera MOUSEBUTTONDOWN (botões 4/5) e daria soneca no alarme
+        is_click = (event.type == pygame.MOUSEBUTTONDOWN
+                    and event.button == LEFT_MOUSE_BUTTON)
         if event.type == pygame.QUIT:
             self.running = False
         elif self.alarms.ringing is not None and (is_key or is_click):
             self._handle_event_while_ringing(event)
+        elif is_click and self.tap_guard.blocks():
+            pass                        # 2º toque de quem acabou de parar o alarme
         elif self.clock_open:
             self._handle_clock_screen_event(event)
         elif self.settings_open:
@@ -545,7 +554,7 @@ class RadarApp:
         elif is_key:
             self._handle_radar_key(event.key)
         # toques já chegam aqui como clique (ver touch_as_click)
-        elif is_click and event.button == LEFT_MOUSE_BUTTON:
+        elif is_click:
             self._handle_radar_touch(event.pos)
 
     def _handle_event_while_ringing(self, event: pygame.event.Event) -> None:
@@ -622,8 +631,13 @@ class RadarApp:
     def _handle_radar_touch(self, position: tuple[int, int]) -> None:
         """
         Toque na tela do radar: botão do painel, aeronave ou área vazia.
+
+        Toque no painel fora dos botões (ex.: lendo os detalhes) não faz nada:
+        só um toque no escopo vazio desmarca a aeronave ou fecha a ficha.
         """
         hit = self.renderer.hit_test(position)
+        if hit.kind == "panel":
+            return
         if hit.kind == "button":
             self._press_button(hit.value)
         elif hit.kind == "aircraft":
@@ -758,7 +772,7 @@ class RadarApp:
             self.settings_screen.draw(self.options, self.conflict_buzzer is not None)
         else:
             self._draw_radar(snapshot, range_km, now)
-        draw_ringing(self.screen, self.alarms, now, self.cfg.clock.snooze_min)
+        self.ringing_banner.draw(self.screen, self.alarms, now, self.cfg.clock.snooze_min)
         pygame.display.flip()
 
     def _draw_radar(self, snapshot: Snapshot, range_km: float, now: float) -> None:
@@ -816,7 +830,8 @@ class RadarApp:
         self._save_screen_settings()
         self._draw(snapshot, now)
         self._notify_watchdog(now)
-        self.frame_timer.add(now)
+        # desde `started`: o tempo do quadro inclui tratar os eventos
+        self.frame_timer.add(started)
         self._wait_next_frame(started)
 
     def _wait_next_frame(self, started: float) -> None:

@@ -22,9 +22,15 @@ SONECA é o botão grande e qualquer toque fora de PARAR conta como soneca:
 meio dormindo, é melhor adiar sem querer do que desligar sem querer. Para
 desligar de vez é preciso acertar o PARAR.
 
+Logo depois de SONECA ou PARAR, os toques são ignorados por um instante
+(``TapGuard``): um toque duplo sonolento não pode cair na tela de baixo.
+
 Cores e fonte vêm de ``palette``, as mesmas do escopo e do painel.
 """
 from __future__ import annotations
+
+import time
+from typing import Callable
 
 import pygame
 
@@ -50,6 +56,8 @@ ROW_HEIGHT = 86
 ROW_BUTTON_OFFSET_Y = 10         # botões da linha ficam centrados no LIGA/DESL
 
 DIM_RED = (90, 20, 10)           # faixa do alarme no meio-ciclo apagado
+# depois que a faixa do alarme fecha, toques ignorados por este tempo
+RINGING_TAP_GUARD_S = 1.0
 
 
 class ClockScreen:
@@ -64,8 +72,11 @@ class ClockScreen:
         self.f_big = ui_font(22, bold=True)
         self.f = ui_font(17, bold=True)
         self.f_small = ui_font(13)
-        if clock.tz_name not in TIMEZONES:
-            TIMEZONES.insert(0, clock.tz_name)
+        # cópia: o fuso do config, se não está na lista, entra só nesta tela,
+        # sem mudar a lista compartilhada do core.alarm
+        self.timezones = list(TIMEZONES)
+        if clock.tz_name not in self.timezones:
+            self.timezones.insert(0, clock.tz_name)
         self.rects: dict[str, pygame.Rect] = {}
         self._layout()
 
@@ -163,10 +174,10 @@ class ClockScreen:
     def _step_timezone(self, forward: bool) -> bool:
         """Passa para o fuso seguinte (ou anterior) da lista, em círculo."""
         current = self.clock.tz_name
-        index = TIMEZONES.index(current) if current in TIMEZONES else 0
+        index = self.timezones.index(current) if current in self.timezones else 0
         step = 1 if forward else -1
-        new_index = (index + step) % len(TIMEZONES)
-        return self.clock.set_tz(TIMEZONES[new_index])
+        new_index = (index + step) % len(self.timezones)
+        return self.clock.set_tz(self.timezones[new_index])
 
     def _toggle_alarm(self, alarm_index: int) -> None:
         """Liga/desliga; desligar também cancela a soneca desse alarme."""
@@ -322,39 +333,88 @@ def ringing_hit(screen: pygame.Surface, snooze: bool, pos: tuple[int, int]) -> s
     return "snooze"
 
 
-def draw_ringing(screen: pygame.Surface, clock: AlarmClock, now_mono: float,
-                 snooze_min: float = 0) -> None:
-    """Faixa piscante sobre a tela enquanto o alarme toca (nada se não toca).
+class TapGuard:
+    """Ignora toques por um instante depois que o alarme para de tocar.
 
-    Parâmetros:
-        screen: onde desenhar (por cima do radar ou do despertador).
-        clock: o ``AlarmClock`` (``ringing`` diz qual alarme toca).
-        now_mono: ``time.monotonic()``, para piscar 2x por segundo.
-        snooze_min: minutos de soneca; 0 = sem botões (todo toque para).
+    Por quê: a faixa do alarme cobre a tela do despertador. O primeiro toque
+    de um toque duplo dá soneca; sem esta trava o segundo cairia no botão que
+    estava embaixo (LIGA/DESL, hora, dia...) e desligaria o alarme adiado ou
+    mudaria o horário, gravando a mudança, sem ninguém ver.
+
+    Uso: ``arm()`` quando o alarme para (soneca, PARAR ou tempo esgotado);
+    ``blocks()`` antes de tratar cada toque. Teclas não passam por aqui.
     """
-    if clock.ringing is None:
-        return
-    alarm = clock.alarms[clock.ringing]
-    screen_width = screen.get_width()
-    band, buttons = ringing_layout(screen, snooze_min > 0)
-    blink_on = int(now_mono * 2) % 2 == 0
-    pygame.draw.rect(screen, EMERG if blink_on else DIM_RED, band)
 
-    big_font = ui_font(40, bold=True)
-    title = big_font.render(f"ALARME  {alarm.hour:02d}:{alarm.minute:02d}", True, TXT)
-    if not buttons:
-        screen.blit(title, title.get_rect(center=(screen_width // 2, band.centery - 16)))
-        hint = ui_font(18).render("TOQUE NA TELA PARA PARAR", True, TXT)
-        screen.blit(hint, hint.get_rect(center=(screen_width // 2, band.centery + 30)))
-        return
+    def __init__(self, clock: Callable[[], float] = time.monotonic,
+                 duration_s: float = RINGING_TAP_GUARD_S) -> None:
+        """
+        Parâmetros:
+            clock: relógio monotônico (os testes passam um relógio falso).
+            duration_s: por quanto tempo os toques são ignorados.
+        """
+        self._clock = clock
+        self._duration_s = duration_s
+        self._blocked_until = 0.0
 
-    screen.blit(title, title.get_rect(center=(screen_width // 2, band.top + 44)))
-    button_font = ui_font(26, bold=True)
-    labels = {"snooze": f"SONECA {snooze_min:g} min", "stop": "PARAR"}
-    for key, label in labels.items():
-        rect = buttons[key]
-        background = BTN_ON if key == "snooze" else BTN_BG
-        pygame.draw.rect(screen, background, rect, border_radius=10)
-        pygame.draw.rect(screen, TXT, rect, 2, border_radius=10)
-        text = button_font.render(label, True, TXT)
-        screen.blit(text, text.get_rect(center=rect.center))
+    def arm(self) -> None:
+        """Começa a ignorar toques a partir de agora."""
+        self._blocked_until = self._clock() + self._duration_s
+
+    def blocks(self) -> bool:
+        """True se um toque agora deve ser ignorado."""
+        return self._clock() < self._blocked_until
+
+
+class RingingBanner:
+    """Faixa piscante desenhada por cima de qualquer tela enquanto o alarme toca.
+
+    É uma classe só para guardar as fontes: ``ui_font`` (SysFont) lê o
+    arquivo TTF do disco a cada chamada, e a faixa é redesenhada a cada
+    quadro. As fontes não podem ir para um cache global porque morrem com
+    ``pygame.quit()`` (os testes reiniciam o pygame várias vezes).
+    """
+
+    def __init__(self) -> None:
+        self.title_font = ui_font(40, bold=True)
+        self.hint_font = ui_font(18)
+        self.button_font = ui_font(26, bold=True)
+
+    def draw(self, screen: pygame.Surface, clock: AlarmClock, now_mono: float,
+             snooze_min: float = 0) -> None:
+        """Desenha a faixa (nada se nenhum alarme toca).
+
+        Parâmetros:
+            screen: onde desenhar (por cima do radar ou do despertador).
+            clock: o ``AlarmClock`` (``ringing`` diz qual alarme toca).
+            now_mono: ``time.monotonic()``, para piscar 2x por segundo.
+            snooze_min: minutos de soneca; 0 = sem botões (todo toque para).
+        """
+        if clock.ringing is None:
+            return
+        alarm = clock.alarms[clock.ringing]
+        screen_width = screen.get_width()
+        band, buttons = ringing_layout(screen, snooze_min > 0)
+        blink_on = int(now_mono * 2) % 2 == 0
+        pygame.draw.rect(screen, EMERG if blink_on else DIM_RED, band)
+
+        title = self.title_font.render(f"ALARME  {alarm.hour:02d}:{alarm.minute:02d}", True, TXT)
+        if not buttons:
+            screen.blit(title, title.get_rect(center=(screen_width // 2, band.centery - 16)))
+            hint = self.hint_font.render("TOQUE NA TELA PARA PARAR", True, TXT)
+            screen.blit(hint, hint.get_rect(center=(screen_width // 2, band.centery + 30)))
+            return
+
+        screen.blit(title, title.get_rect(center=(screen_width // 2, band.top + 44)))
+        self._draw_buttons(screen, buttons, snooze_min)
+
+    def _draw_buttons(self, screen: pygame.Surface, buttons: dict[str, pygame.Rect],
+                      snooze_min: float) -> None:
+        """SONECA (acesa, grande) e PARAR, nos retângulos de ``ringing_layout``."""
+        labels = {"snooze": f"SONECA {snooze_min:g} min", "stop": "PARAR"}
+        for key, label in labels.items():
+            rect = buttons[key]
+            background = BTN_ON if key == "snooze" else BTN_BG
+            pygame.draw.rect(screen, background, rect, border_radius=10)
+            pygame.draw.rect(screen, TXT, rect, 2, border_radius=10)
+            text = self.button_font.render(label, True, TXT)
+            screen.blit(text, text.get_rect(center=rect.center))

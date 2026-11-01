@@ -260,13 +260,26 @@ def _weather_group_text(group: str) -> str:
     elif group.startswith("SH"):
         text = ("PANC. FRACAS", "PANCADAS", "PANC. FORTES")[intensity]
     elif group.startswith("FZ"):
-        text = "GAROA GELADA" if "DZ" in group else "CHUVA GELADA"
+        text = _freezing_text(group[2:], intensity)
     else:
         text = _precipitation_or_obscuration(group, intensity)
 
     if nearby:
-        return NEARBY.get(text, text)
+        text = NEARBY.get(text, text)
     return text[:WMO_MAX_LEN]
+
+
+def _freezing_text(group: str, intensity: int) -> str:
+    """Grupo "FZ" (congelante) já sem o "FZ": garoa ou chuva gelada.
+
+    Outro fenômeno congelante (FZFG, nevoeiro gelado) sai como o fenômeno
+    comum ("NEVOEIRO"): o canto da tela não tem espaço para o "gelado".
+    """
+    if "DZ" in group:
+        return "GAROA GELADA"
+    if "RA" in group:
+        return "CHUVA GELADA"
+    return _precipitation_or_obscuration(group, intensity)
 
 
 def _precipitation_or_obscuration(group: str, intensity: int) -> str:

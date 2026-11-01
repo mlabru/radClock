@@ -137,7 +137,7 @@ def _parse_row(row: dict) -> Aircraft | None:
     )
 
 
-def parse_aircraft_json(document: dict) -> list[Aircraft]:
+def parse_aircraft_json(document: object) -> list[Aircraft]:
     """Lê um documento do readsb (ou de API compatível) e devolve as aeronaves.
 
     Fluxo: pega a lista em "aircraft" (readsb) ou "ac" (APIs), converte cada
@@ -148,12 +148,23 @@ def parse_aircraft_json(document: dict) -> list[Aircraft]:
 
     Retorno:
         lista de Aircraft (vazia se o documento não tem nenhuma lista).
+
+    Erros:
+        ValueError se o documento não é um objeto JSON ou a lista não é lista
+        (servidor com defeito, proxy devolvendo outra coisa). Uma entrada que
+        não é objeto é só descartada: não vale perder a lista inteira por ela.
     """
+    if not isinstance(document, dict):
+        raise ValueError(f"resposta não é um objeto JSON ({type(document).__name__})")
     rows = document.get("aircraft")
     if rows is None:
         rows = document.get("ac") or []
+    if not isinstance(rows, list):
+        raise ValueError(f"lista de aeronaves não é lista ({type(rows).__name__})")
     aircraft = []
     for row in rows:
+        if not isinstance(row, dict):
+            continue
         parsed = _parse_row(row)
         if parsed is not None:
             aircraft.append(parsed)

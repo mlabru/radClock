@@ -49,7 +49,7 @@ CONFLICT_QUIET_S = 30.0         # par ausente por menos que isso não alerta de 
 NEAR_ZERO = 1e-12               # coeficiente abaixo disso é tratado como zero
 
 TrailPoint = tuple[float, float, float]      # (instante monotônico, leste_km, norte_km)
-Pair = tuple[str, str]                       # (hex_a, hex_b)
+Pair = tuple[str, str]                       # (hex_a, hex_b), em ordem alfabética
 
 
 @dataclass(frozen=True)
@@ -365,13 +365,22 @@ class Tracker:
                 if hex_a in in_zone and hex_b in in_zone:
                     inhibited += 1
                     continue
-                pairs.append((hex_a, hex_b))
+                # em ordem fixa: a fonte não garante a ordem da lista, e (b, a)
+                # pareceria um par novo e tocaria o bipe de novo
+                pairs.append(_pair(hex_a, hex_b))
                 _keep_soonest(conflicts, hex_a, hex_b, seconds)
                 _keep_soonest(conflicts, hex_b, hex_a, seconds)
 
         self.conflicts = conflicts
         self.pairs = pairs
         self.inhibited = inhibited
+
+
+def _pair(hex_a: str, hex_b: str) -> Pair:
+    """O par com os dois hex em ordem alfabética: (a, b) e (b, a) viram o mesmo par."""
+    if hex_a <= hex_b:
+        return (hex_a, hex_b)
+    return (hex_b, hex_a)
 
 
 def _keep_soonest(conflicts: dict[str, Conflict], me: str, other: str, seconds: float) -> None:

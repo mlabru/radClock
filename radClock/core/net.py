@@ -19,6 +19,7 @@ redes com proxy que intercepta o TLS e cuja CA não segue a RFC 5280 (ver
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import ssl
@@ -136,7 +137,8 @@ def http_request(url: str, data: bytes | None = None, headers: dict[str, str] | 
     Exceções:
         RateLimited: o servidor respondeu 429.
         HttpStatus: o servidor respondeu outro código de erro.
-        SourceError: falha de rede (DNS, conexão recusada, timeout...).
+        SourceError: falha de rede (DNS, conexão recusada, timeout, resposta
+            cortada no meio...).
     """
     all_headers = {"User-Agent": USER_AGENT}
     if headers:
@@ -155,6 +157,11 @@ def http_request(url: str, data: bytes | None = None, headers: dict[str, str] | 
         # URLError, timeout, conexão recusada; URLError guarda o motivo em .reason
         reason = getattr(error, "reason", error)
         raise SourceError(str(reason)) from error
+    except http.client.HTTPException as error:
+        # resposta cortada (IncompleteRead), linha de status inválida...: não
+        # são OSError. Sem esta captura escapavam das fontes, que só tratam
+        # SourceError, e o backoff nunca começava.
+        raise SourceError(f"resposta HTTP inválida: {type(error).__name__}") from error
 
 
 def http_get(url: str, timeout: float = DEFAULT_HTTP_TIMEOUT_S) -> bytes:

@@ -19,7 +19,9 @@ Como adicionar uma opção nova
 -----------------------------
 1. Acrescente o campo, com valor padrão e um comentário curto, na dataclass da
    seção certa (ex.: ``RadarCfg``).
-2. Se o valor tiver limites, acrescente a checagem na função
+2. O TIPO do valor é conferido sozinho, pela anotação do campo
+   (``_check_type``): ``float`` aceita inteiro, ``int`` e ``bool`` não se
+   misturam. Se o valor tiver limites, acrescente a checagem na função
    ``_validate_<seção>`` correspondente, com mensagem de erro em português
    dizendo a seção, a chave e a faixa válida.
 3. Se for uma SEÇÃO nova: crie a dataclass, acrescente um campo dela em
@@ -30,9 +32,12 @@ Como adicionar uma opção nova
 """
 from __future__ import annotations
 
+import json
 import logging
 import tomllib
-from dataclasses import MISSING, dataclass, field, fields
+import types
+import typing
+from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -242,6 +247,8 @@ WEATHER_MIN_REFRESH_S = 300.0
 ECHO_MAX_FRAMES = 13                # a RainViewer guarda só 2 h de quadros
 ECHO_MIN_FRAME_S = 0.1
 SNOOZE_MAX_MIN = 60
+MAX_FPS = 60
+SOURCE_MIN_INTERVAL_S = 0.1         # readsb: abaixo disso o laço só relê o mesmo arquivo
 
 
 # ------------------------------------------------------------- utilitários
@@ -294,7 +301,64 @@ def _build_section(section_class, data: dict):
     if missing_keys:
         raise ValueError(f"[{section_class.__name__}] faltam as chaves: "
                          f"{sorted(missing_keys)}")
+
+    type_hints = typing.get_type_hints(section_class)
+    for key, value in data.items():
+        _check_type(section_class.__name__, key, value, type_hints[key])
     return section_class(**data)
+
+
+# como cada tipo aparece na mensagem de erro
+TYPE_NAMES = {bool: "true ou false (sem aspas)", int: "um número inteiro",
+              float: "um número", str: "um texto entre aspas"}
+
+
+def _value_has_type(value, expected) -> bool:
+    """True se ``value`` (lido do TOML) serve para o tipo anotado ``expected``.
+
+    Regras:
+        - bool só aceita true/false: em Python bool é subclasse de int, então
+          ``fps = true`` passaria por inteiro sem esta regra;
+        - float aceita inteiro (``lat = -23`` é um número válido);
+        - ``X | None`` aceita X (o TOML não tem nulo);
+        - ``list[X]`` confere cada item; uma dataclass dentro da lista
+          (``[[radar.inhibit]]``) chega como tabela e é montada depois.
+    """
+    origin = typing.get_origin(expected)
+    if origin in (typing.Union, types.UnionType):
+        return any(_value_has_type(value, option) for option in typing.get_args(expected))
+    if origin is list:
+        (item_type,) = typing.get_args(expected)
+        if not isinstance(value, list):
+            return False
+        return all(_value_has_type(item, item_type) for item in value)
+    if expected is type(None):
+        return value is None
+    if is_dataclass(expected):
+        return isinstance(value, dict)
+    if expected is float:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if expected is int:
+        return isinstance(value, int) and not isinstance(value, bool)
+    return isinstance(value, expected)
+
+
+def _check_type(section_name: str, key: str, value, expected) -> None:
+    """Recusa valor do tipo errado já na partida.
+
+    Sem isto, ``ceiling_ft = "3000"`` passava pelo ``load()`` e derrubava a
+    thread de desenho na primeira aeronave (comparação texto x número), e o
+    systemd reiniciava o app no mesmo erro, sem fim.
+    """
+    if _value_has_type(value, expected):
+        return
+    if typing.get_origin(expected) is list:
+        (item_type,) = typing.get_args(expected)
+        wanted = f"uma lista de {TYPE_NAMES.get(item_type, 'tabelas')}"
+    else:
+        plain_types = [t for t in typing.get_args(expected) if t is not type(None)]
+        wanted = TYPE_NAMES.get(plain_types[0] if plain_types else expected, str(expected))
+    raise ValueError(f"[{section_name}] {key} deve ser {wanted}, não {value!r}")
 
 
 def _read_toml(path: Path | None) -> dict:
@@ -319,8 +383,25 @@ def _validate_map_layers(layers: list[MapLayerCfg]) -> None:
                              "não é #RRGGBB") from None
 
 
+def _validate_station(station: StationCfg) -> None:
+    """Posição da estação dentro do globo (é o centro de toda a projeção)."""
+    if not (-90 <= station.lat <= 90 and -180 <= station.lon <= 180):
+        raise ValueError("[station] lat deve estar entre -90 e 90 e lon entre -180 e 180")
+
+
+def _validate_display(display: DisplayCfg) -> None:
+    """Tamanho positivo e fps entre 1 e 60 (fps 0 dividiria por zero no laço)."""
+    if display.width <= 0 or display.height <= 0:
+        raise ValueError("[display] width e height devem ser positivos")
+    if not 1 <= display.fps <= MAX_FPS:
+        raise ValueError(f"[display] fps deve estar entre 1 e {MAX_FPS}")
+
+
 def _validate_source(cfg: Config) -> None:
-    """``[source] kind`` conhecido; "opensky" exige credenciais."""
+    """``[source] kind`` conhecido, intervalo mínimo; "opensky" exige credenciais."""
+    if cfg.source.interval_s < SOURCE_MIN_INTERVAL_S:
+        # 0 ou negativo faria o Fetcher reler o arquivo sem pausa (100% de CPU)
+        raise ValueError(f"[source] interval_s deve ser >= {SOURCE_MIN_INTERVAL_S} s")
     kind = cfg.source.kind
     if kind not in SOURCE_KINDS:
         raise ValueError("[source] kind deve ser 'readsb', 'api' ou 'opensky', "
@@ -330,10 +411,31 @@ def _validate_source(cfg: Config) -> None:
                          "client_id + client_secret (o acesso anônimo dá só 400 créditos/dia)")
 
 
+def read_opensky_credentials(path: str) -> tuple[str, str]:
+    """Lê o par (client_id, client_secret) do credentials.json do OpenSky.
+
+    Fica aqui (e não em opensky.py) para o ``load`` conferir o arquivo na
+    partida: um arquivo ruim deve parar o app com mensagem clara, não
+    derrubá-lo depois, quando alguém escolher OPENSKY na tela.
+
+    Erros:
+        ValueError se o arquivo não abre, não é JSON ou não tem
+        clientId/clientSecret.
+    """
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+        return str(document["clientId"]), str(document["clientSecret"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"[opensky] credentials {path}: {type(error).__name__}: "
+                         f"{error}") from error
+
+
 def _validate_opensky(opensky: OpenSkyCfg, api: ApiCfg) -> None:
-    """Arquivo de credenciais existe, intervalo, raio e API de reserva válidos."""
-    if opensky.credentials and not Path(opensky.credentials).is_file():
-        raise ValueError(f"[opensky] credentials: arquivo {opensky.credentials!r} não existe")
+    """Arquivo de credenciais legível, intervalo, raio e API de reserva válidos."""
+    if opensky.credentials:
+        if not Path(opensky.credentials).is_file():
+            raise ValueError(f"[opensky] credentials: arquivo {opensky.credentials!r} não existe")
+        read_opensky_credentials(opensky.credentials)
     if opensky.interval_s < OPENSKY_MIN_INTERVAL_S:
         raise ValueError("[opensky] interval_s < 5 s: o OpenSky só atualiza a cada 5 s")
     if not 0 < opensky.radius_km <= OPENSKY_MAX_RADIUS_KM:
@@ -356,6 +458,7 @@ def _validate_api(api: ApiCfg) -> None:
     if api.provider == "custom":
         if not api.url:
             raise ValueError("[api] provider = 'custom' exige url")
+        _validate_api_url_template(api.url)
     elif api.provider not in API_PROVIDERS:
         raise ValueError(f"[api] provider desconhecido {api.provider!r}; "
                          f"use {sorted(API_PROVIDERS)} ou 'custom'")
@@ -366,8 +469,27 @@ def _validate_api(api: ApiCfg) -> None:
         raise ValueError("[api] interval_s < 1 s viola o limite das APIs públicas")
 
 
+def _validate_api_url_template(url: str) -> None:
+    """A url "custom" formata só com {lat}, {lon} e {radius_nm}.
+
+    Testa aqui, na partida, com valores quaisquer: senão um ``{raio}`` errado
+    só daria KeyError ao montar a fonte, já com a tela aberta.
+    """
+    try:
+        url.format(lat=0.0, lon=0.0, radius_nm=0.0)
+    except (KeyError, IndexError, ValueError) as error:
+        raise ValueError(f"[api] url inválida ({error!r}): use só {{lat}}, {{lon}} "
+                         "e {radius_nm}") from None
+
+
 def _validate_radar(radar: RadarCfg) -> None:
-    """Tempos não negativos, separações positivas, volume e zonas de inibição."""
+    """Alcances e tempos de envelhecimento, tempos não negativos, separações,
+    volume e zonas de inibição."""
+    if any(range_km <= 0 for range_km in radar.ranges_km):
+        raise ValueError("[radar] range_km e ranges_km devem ser positivos")
+    if not 0 < radar.stale_s < radar.drop_s:
+        # o alvo fica cinza (stale_s) antes de sumir (drop_s)
+        raise ValueError("[radar] deve valer 0 < stale_s < drop_s")
     times = (radar.trail_s, radar.conflict_s, radar.sweep_s, radar.extrapolate_s,
              radar.vector_min)
     if any(value < 0 for value in times):
@@ -428,12 +550,6 @@ def _validate_echo(echo: EchoCfg) -> None:
 
 # -------------------------------------------------------------------- load
 
-def _validate_network(network: NetworkCfg) -> None:
-    # "false" entre aspas é texto, e texto não vazio conta como verdadeiro
-    if not isinstance(network.strict_tls, bool):
-        raise ValueError("[network] strict_tls deve ser true ou false (sem aspas)")
-
-
 def load(path: Path | None) -> Config:
     """Lê o TOML, monta a ``Config`` e valida tudo.
 
@@ -458,6 +574,10 @@ def load(path: Path | None) -> Config:
     unknown_sections = set(raw) - KNOWN_SECTIONS
     if unknown_sections:
         raise ValueError(f"seções desconhecidas: {sorted(unknown_sections)}")
+    # [map] só tem a lista [[map.layers]]; outra chave seria ignorada em silêncio
+    unknown_map_keys = set(raw.get("map", {})) - {"layers"}
+    if unknown_map_keys:
+        raise ValueError(f"[map] chaves desconhecidas: {sorted(unknown_map_keys)}")
 
     map_layers_raw = raw.get("map", {}).get("layers", [])
     cfg = Config(
@@ -482,6 +602,8 @@ def load(path: Path | None) -> Config:
     # o TOML entrega as zonas como dicionários; viram InhibitCfg aqui
     radar.inhibit = [_build_section(InhibitCfg, zone) for zone in radar.inhibit]
 
+    _validate_station(cfg.station)
+    _validate_display(cfg.display)
     _validate_source(cfg)
     _validate_opensky(cfg.opensky, cfg.api)
     _validate_api(cfg.api)
@@ -494,5 +616,4 @@ def load(path: Path | None) -> Config:
     _validate_clock(cfg.clock)
     _validate_weather(cfg.weather)
     _validate_echo(cfg.echo)
-    _validate_network(cfg.network)
     return cfg

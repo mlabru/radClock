@@ -41,5 +41,10 @@ def ui_font(size: int, bold: bool = False) -> pygame.font.Font:
     """Fonte monoespaçada usada em toda a interface.
 
     O Raspberry Pi OS já traz a DejaVu; SysFont cai na fonte padrão se não achar.
+
+    Cada chamada lê o arquivo TTF do disco: chame uma vez (no ``__init__``) e
+    guarde a fonte, nunca a cada quadro. Não há cache global de propósito: a
+    fonte fica inválida depois de ``pygame.quit()``, e os testes reiniciam o
+    pygame várias vezes.
     """
     return pygame.font.SysFont("dejavusansmono", size, bold=bold)

@@ -142,7 +142,9 @@ class Hit:
     """Resultado de `Renderer.hit_test`.
 
     kind: "aircraft" (value = hex da aeronave), "button" (value = nome do
-    botão: range_down, range_up, echo, settings, card, clock, source) ou "none".
+    botão: range_down, range_up, echo, settings, card, clock, source),
+    "panel" (painel fora dos botões: o toque não faz nada) ou "none"
+    (escopo vazio).
     """
     kind: str
     value: str = ""
@@ -330,11 +332,12 @@ class Renderer:
     def hit_test(self, pos: tuple[int, int]) -> Hit:
         """Diz o que está sob o toque `pos` (px), conforme o último quadro desenhado.
 
-        Ordem: botões do painel (fixos, linha da fonte, relógio, ficha) e, por
-        fim, a aeronave mais próxima dentro de HIT_RADIUS_PX.
+        Ordem: botões do painel (fixos, linha da fonte, relógio, ficha), a
+        aeronave mais próxima dentro de HIT_RADIUS_PX e, por fim, o resto do
+        painel (texto dos detalhes, rodapé).
 
         Retorno:
-            Hit("button", nome), Hit("aircraft", hex) ou Hit("none").
+            Hit("button", nome), Hit("aircraft", hex), Hit("panel") ou Hit("none").
         """
         button = self.info_panel.hit_test(pos)
         if button is not None:
@@ -349,6 +352,8 @@ class Renderer:
                 nearest_dist_sq = dist_sq
         if nearest_hex:
             return Hit("aircraft", nearest_hex)
+        if self.panel.collidepoint(pos):
+            return Hit("panel")
         return Hit("none")
 
     # ===================================================== base do escopo (cache)
@@ -892,8 +897,8 @@ class Renderer:
                      must: set[str], key: tuple) -> None:
         """Posiciona (se preciso) e desenha os rótulos.
 
-        A posição só é recalculada quando `key` muda (snapshot, alcance, modo,
-        seleção, quantidade). Entre leituras o alvo anda pela extrapolação e o
+        A posição só é recalculada quando `key` muda (snapshot, alcance,
+        ajustes, seleção, quantidade de alvos e de linhas). Entre leituras o alvo anda pela extrapolação e o
         rótulo vai junto, com o mesmo deslocamento: todos andam quase igual,
         então a folga entre eles se mantém até a próxima leitura.
 
@@ -904,7 +909,11 @@ class Renderer:
             key: chave do cache da posição.
         """
         line_step = self.font_small.get_linesize() - 2
-        key = (*key, len(targets))
+        # o total de linhas entra na chave porque o tipo do selecionado chega
+        # depois (TypeLookup) no MESMO snapshot: o rótulo ganha uma linha e
+        # precisa de lugar novo, senão invade o rótulo vizinho
+        line_count = sum(len(target.label_lines) for target in targets)
+        key = (*key, len(targets), line_count)
         if key != self._placed_key:
             self._place_labels(targets, symbols, must, line_step)
             self._placed_key = key

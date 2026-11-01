@@ -454,10 +454,33 @@ class EchoFetcher(threading.Thread):
                 keys.append((path, box.z, tile_x, tile_y))
         return keys
 
+    def _cancel_pending(self, keep: Callable[[TileKey], bool]) -> None:
+        """Cancela os downloads ainda na fila cujo tile não serve mais.
+
+        Sem isso, depois de uma troca de alcance (ou de desligar o eco) o pool
+        continuaria baixando até ~200 tiles inúteis, gastando a cota da
+        RainViewer e atrasando os tiles do alcance novo em minutos.
+        ``cancel()`` só tira da fila: um download já em andamento termina.
+
+        Parâmetros:
+            keep: diz se o tile ainda serve (True = não cancelar).
+        """
+        still_pending = {}
+        for key, future in self._pending_downloads.items():
+            if future.done():
+                continue
+            if keep(key) or not future.cancel():
+                still_pending[key] = future
+        self._pending_downloads = still_pending
+
     def _prefetch(self, paths: list[str], box: TileBox) -> None:
-        """Pede ao pool todos os tiles que faltam, na ordem de `paths` (mais novo primeiro)."""
-        self._pending_downloads = {key: future for key, future in self._pending_downloads.items()
-                                   if not future.done()}
+        """Pede ao pool todos os tiles que faltam, na ordem de `paths` (mais novo primeiro).
+
+        Antes, cancela os que estavam na fila para outro alcance ou para um
+        quadro que saiu da janela.
+        """
+        current_paths = {path for _, path in self._frame_paths}
+        self._cancel_pending(lambda key: key[0] in current_paths and _tile_in_box(key, box))
         for path in paths:
             for key in self._keys(path, box):
                 if self._has_tile(key) or key in self._pending_downloads:
@@ -470,7 +493,7 @@ class EchoFetcher(threading.Thread):
             if self._has_tile(key):
                 continue
             future = self._pending_downloads.pop(key, None)
-            if future is None:
+            if future is None or future.cancelled():
                 future = self._pool.submit(self._download, key)
             future.result()
 
@@ -480,17 +503,35 @@ class EchoFetcher(threading.Thread):
         self._wait_for_tiles(keys)
         mosaic = np.zeros((*self._reprojector.shape, 4), np.uint8)
         for key in keys:
-            _, z, tile_x, tile_y = key
-            with self._tile_cache_lock:
-                png = self._tile_png_cache[key]
-            tile = self._decode_png(png)
-            if tile.shape[:2] != (TILE, TILE):
-                raise SourceError(f"tile {z}/{tile_x}/{tile_y} com tamanho "
-                                  f"{tile.shape[1]}x{tile.shape[0]}")
+            _, _, tile_x, tile_y = key
+            tile = self._decode_tile(key)
             top = (tile_y - box.y0) * TILE
             left = (tile_x - box.x0) * TILE
             mosaic[top:top + TILE, left:left + TILE] = tile
         return mosaic
+
+    def _decode_tile(self, key: TileKey) -> np.ndarray:
+        """Decodifica um tile do cache; tile ruim sai do cache e vira SourceError.
+
+        Por quê: o cache guarda os bytes como vieram da rede. Uma resposta
+        ruim (página HTML de portal cativo, PNG cortado) ficaria lá e falharia
+        a cada nova tentativa, sem nunca ser baixada de novo, até o quadro sair
+        da janela (até 2 h com 13 quadros). Tirando-a do cache, a próxima
+        tentativa baixa o tile outra vez.
+        """
+        _, z, tile_x, tile_y = key
+        with self._tile_cache_lock:
+            png = self._tile_png_cache[key]
+        try:
+            tile = self._decode_png(png)
+            if tile.shape[:2] != (TILE, TILE):
+                raise SourceError(f"tile {z}/{tile_x}/{tile_y} com tamanho "
+                                  f"{tile.shape[1]}x{tile.shape[0]}")
+        except SourceError:
+            with self._tile_cache_lock:
+                self._tile_png_cache.pop(key, None)
+            raise
+        return tile
 
     # ------------------------------------------------------------ quadros
     def _publish(self) -> None:
@@ -575,6 +616,7 @@ class EchoFetcher(threading.Thread):
             self._wake.clear()
             range_km = self._requested_range_km
             if range_km is None:
+                self._cancel_pending(lambda key: False)     # eco desligado: nada serve
                 self._wake.wait()               # pausado: dorme até request()
             else:
                 self._wake.wait(self._work_once(range_km))

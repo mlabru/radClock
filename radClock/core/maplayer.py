@@ -112,15 +112,31 @@ def load_geojson(path: str | Path) -> tuple[list[Polyline], list[tuple[float, fl
         (polilinhas, pontos): polilinhas como listas de (lat, lon); pontos como
         (lat, lon, propriedades). Linhas com menos de 2 pontos são ignoradas.
     Erros:
-        OSError / ValueError se o arquivo não abre ou não é JSON.
+        OSError se o arquivo não abre; ValueError se não é JSON ou não tem o
+        formato do GeoJSON (quem chama pula a camada sem derrubar o app).
     """
     with open(path, encoding="utf-8") as file:
         document = json.load(file)
+    if not isinstance(document, dict):
+        raise ValueError(f"não é um objeto GeoJSON ({type(document).__name__})")
+    try:
+        return _parse_geojson(document)
+    except (TypeError, AttributeError, IndexError, KeyError) as error:
+        # coordenada que não é lista, geometria que não é objeto...
+        raise ValueError(f"GeoJSON malformado: {type(error).__name__}: {error}") from error
+
+
+def _parse_geojson(document: dict) -> tuple[list[Polyline], list[tuple[float, float, dict]]]:
+    """Polilinhas e pontos de um documento GeoJSON já lido (ver ``load_geojson``)."""
     lines: list[Polyline] = []
     points: list[tuple[float, float, dict]] = []
     for feature in _features(document):
         geometry = feature.get("geometry")
-        properties = feature.get("properties") or {}
+        properties = feature.get("properties")
+        if not isinstance(properties, dict):
+            # null é comum; uma lista quebraria o .get() lá na projeção
+            # (_make_point), fora do try de load_geojson
+            properties = {}
         for line in _lines_of(geometry):
             # [lon, lat] -> (lat, lon)
             lat_lon = [(float(coord[1]), float(coord[0])) for coord in line if len(coord) >= 2]

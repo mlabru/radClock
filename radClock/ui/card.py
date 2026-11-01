@@ -14,13 +14,16 @@ Caches (não remova sem medir no Pi):
 * a silhueta reescalada, por (desenho, tamanho): reescalar o original de
   512 px a cada quadro custava ~1 ms no PC (~10 no Pi).
 
+Desempenho: o brilho gira só o quadrado central da máscara do feixe que
+cobre a silhueta (``_central_square``), não a máscara do escopo inteiro.
+
 Os textos da ficha (modelo, dimensões, operador) ficam no painel: ver
 ``panel.Panel._draw_card_panel``.
 """
 from __future__ import annotations
 
 import io
-from math import cos, radians, sin
+from math import ceil, cos, hypot, radians, sin
 
 import numpy as np
 import pygame
@@ -196,7 +199,7 @@ class CardView:
             glow_mask: máscara de brilho com o feixe apontando para o norte.
             reveal_radius: raio da fatia (maior que a imagem).
         """
-        rotated_mask = pygame.transform.rotate(glow_mask, -beam)
+        rotated_mask = pygame.transform.rotate(_central_square(glow_mask, rect.size), -beam)
         mask_rect = rotated_mask.get_rect(center=(self.cx, self.cy))
         image.blit(rotated_mask, (0, 0), area=rect.move(-mask_rect.x, -mask_rect.y),
                    special_flags=pygame.BLEND_RGBA_MULT)
@@ -236,3 +239,24 @@ class CardView:
             pygame.draw.line(self.screen, RING_TXT, (end_x, y - 4), (end_x, y + 4), 2)
         text = self.font_small.render(f"{SCALE_BAR_M} m", True, RING_TXT)
         self.screen.blit(text, text.get_rect(midtop=(self.cx, y + 6)))
+
+
+def _central_square(glow_mask: pygame.Surface, image_size: tuple[int, int]) -> pygame.Surface:
+    """O quadrado central da máscara que basta para cobrir a silhueta em qualquer giro.
+
+    Girar a máscara inteira (lado do escopo, ~480 px) a cada quadro custava
+    tanto quanto girar o escopo todo (~19 ms no Pi). A silhueta fica no
+    centro e a máscara gira em torno do centro, então basta o quadrado de
+    lado = diagonal da silhueta: girado, ele ainda cobre a imagem toda.
+    ``subsurface`` não copia pixels; só o recorte é girado.
+
+    Parâmetros:
+        glow_mask: máscara do feixe, quadrada, centrada no centro do escopo.
+        image_size: (largura, altura) da silhueta na tela.
+    """
+    mask_side = glow_mask.get_width()
+    diagonal = ceil(hypot(*image_size)) + 2         # +2: folga do arredondamento do giro
+    side = min(mask_side, diagonal)
+    square = pygame.Rect(0, 0, side, side)
+    square.center = glow_mask.get_rect().center
+    return glow_mask.subsurface(square)

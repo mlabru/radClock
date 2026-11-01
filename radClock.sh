@@ -102,7 +102,7 @@ start_fake() {
     # exec (e não a função py): com py & o $! é o PID de um subshell e o
     # stop_fake mataria só ele, deixando o fake_readsb órfão
     (export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
-     exec "$(pybin)" "$ROOT/tools/fake_readsb.py") >/dev/null 2>&1 &
+     exec "$(pybin)" "$ROOT/tools/fake_readsb.py" --out "$FAKE_JSON") >/dev/null 2>&1 &
     FAKE_PID=$!
     trap 'stop_fake' EXIT
     for _ in $(seq 50); do                  # até 5 s pelo primeiro arquivo
