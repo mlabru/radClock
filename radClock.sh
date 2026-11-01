@@ -21,11 +21,23 @@ FAKE_JSON=/tmp/radClock/aircraft.json        # saída do tools/fake_readsb.py
 RSYNC_EXCLUDES=(--exclude .venv --exclude .git --exclude tools/cache
                 --exclude __pycache__ --exclude '*.pyc' --exclude .pytest_cache
                 --exclude config.toml --exclude build --exclude '*.egg-info')
+# o que já está no destino e o --delete não pode apagar, mas que ainda é
+# copiado quando existe na origem ("protect", diferente de --exclude, que nem
+# copiaria). A base de aeronaves é gerada só no PC e fica fora do git: um
+# install/deploy a partir de um clone sem ela apagava a que já estava no Pi.
+RSYNC_PROTECT=(--filter 'P /data/aircraft.db')
 
 # ---------------------------------------------------------------- utilitários
 say()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mERRO:\033[0m %s\n' "$*" >&2; exit 1; }
+
+copy_tree() {                               # copy_tree origem/ destino/ [opções rsync]
+    local source="$1" destination="$2"
+    shift 2
+    run rsync -a --delete "$@" "${RSYNC_EXCLUDES[@]}" "${RSYNC_PROTECT[@]}" \
+        "$source" "$destination"
+}
 
 run() {                                     # executa, ou só mostra com DRY_RUN=1
     if [[ "${DRY_RUN:-0}" == 1 ]]; then
@@ -198,7 +210,13 @@ cmd_install() {
     local full=0
     [[ "${1:-}" == "--24x7" ]] && full=1
     [[ -f "$ROOT/pyproject.toml" ]] || die "rode a partir da cópia do projeto"
-    [[ -f "$ROOT/data/aircraft.db" ]] || warn "sem aircraft.db: a ficha fica sem tipo/silhueta (gere no PC com '$0 data')"
+    if [[ -f "$ROOT/data/aircraft.db" ]]; then
+        :
+    elif [[ -f "$PREFIX/data/aircraft.db" ]]; then
+        say "sem data/aircraft.db aqui: mantida a base já instalada em $PREFIX/data"
+    else
+        warn "sem aircraft.db: a ficha fica sem tipo/silhueta (gere no PC com '$0 data')"
+    fi
     need_cmd rsync
     need_cmd python3
     python3 -c "import ensurepip" 2>/dev/null || die "falta o módulo venv: sudo apt install python3-venv"
@@ -212,7 +230,7 @@ cmd_install() {
 
     say "código em $PREFIX (o .venv de lá é preservado)"
     run mkdir -p "$PREFIX" "$ETC"
-    run rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$ROOT/" "$PREFIX/"
+    copy_tree "$ROOT/" "$PREFIX/"
 
     say "venv e dependências"
     [[ -x "$PREFIX/.venv/bin/python" ]] || run python3 -m venv "$PREFIX/.venv"
@@ -252,7 +270,7 @@ cmd_deploy() {
     shift
     need_cmd rsync
     say "copiando para $host:$REMOTE_SRC (o Pi também precisa de rsync)"
-    run rsync -az --delete "${RSYNC_EXCLUDES[@]}" "$ROOT/" "$host:$REMOTE_SRC/"
+    copy_tree "$ROOT/" "$host:$REMOTE_SRC/" -z
     say "instalando no Pi"
     run ssh -t "$host" "sudo bash $REMOTE_SRC/radClock.sh install $*"
 }
@@ -286,4 +304,7 @@ main() {
     esac
 }
 
-main "$@"
+# com `source radClock.sh` (testes) só define as funções, sem rodar nada
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
