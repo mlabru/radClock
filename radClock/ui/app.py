@@ -54,6 +54,7 @@ from radClock.core.weather import WeatherFetcher
 from radClock.ui.audio import CONFLICT_BEEPS, MIXER_BUFFER, Buzzer
 from radClock.ui.clockui import ClockScreen, RingingBanner, TapGuard, ringing_hit
 from radClock.ui.echoview import decode_png
+from radClock.ui.quadros import FrameServer
 from radClock.ui.render import Renderer
 from radClock.ui.settingsui import SettingsScreen
 
@@ -330,6 +331,7 @@ class RadarApp:
         self.frame_timer = FrameTimer(cfg.display.fps)
         self.watchdog = Watchdog()
         self.first_frame_drawn = False
+        self.frames = self._start_frames()
 
     # ------------------------------------------------------------ montagem
     def _load_map_layers(self) -> list[MapLayer]:
@@ -430,6 +432,24 @@ class RadarApp:
             return None
         return Buzzer(radar.conflict_sound, radar.conflict_volume, CONFLICT_BEEPS,
                       "alerta de conflito")
+
+    def _start_frames(self) -> FrameServer | None:
+        """
+        Servidor de quadros (``[frames] port``): a tela em JPEG e os toques
+        de volta por HTTP, para uma tela remota (o tablet do prj.painel).
+        Desligado por padrão; se não subir (porta ocupada...), o erro vai
+        para o log e o app segue como sem ele.
+        """
+        frames_cfg = self.cfg.frames
+        if not frames_cfg.port:
+            return None
+        # toque como FINGERDOWN, igual ao da tela do Pi no kmsdrm: passa por
+        # touch_as_click e esconde o cursor como um toque de verdade
+        frames = FrameServer(frames_cfg.port, frames_cfg.bind, touch="finger",
+                             max_fps=frames_cfg.max_fps, title=self.cfg.station.name)
+        if not frames.start():
+            return None
+        return frames
 
     def _start_echo(self) -> EchoFetcher | None:
         """
@@ -817,6 +837,8 @@ class RadarApp:
         """
         started = time.monotonic()
         screen_size = self.screen.get_size()
+        if self.frames is not None:
+            self.frames.post_touches()      # toques da tela remota viram FINGERDOWN/UP
         for event in pygame.event.get():
             self._update_cursor(event)
             event = touch_as_click(event, screen_size)
@@ -829,6 +851,8 @@ class RadarApp:
         snapshot = self._update_traffic()
         self._save_screen_settings()
         self._draw(snapshot, now)
+        if self.frames is not None:
+            self.frames.offer(self.screen)  # só copia se alguém estiver olhando
         self._notify_watchdog(now)
         # desde `started`: o tempo do quadro inclui tratar os eventos
         self.frame_timer.add(started)
@@ -888,6 +912,8 @@ class RadarApp:
             self.weather.stop()
         if self.type_lookup is not None:
             self.type_lookup.stop()
+        if self.frames is not None:
+            self.frames.stop()
         pygame.quit()
 
 

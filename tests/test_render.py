@@ -379,3 +379,18 @@ def test_scope_base_is_rebuilt_only_when_range_or_echo_frame_changes(renderer):
     assert base._base_key == (50.0, None) and builds == [50.0]
     base.surface(100.0, None)
     assert builds == [50.0, 100.0]                       # alcance novo: mapa refeito
+
+
+def test_remote_touch_is_a_touch():
+    """Toque do servidor de quadros (FINGERDOWN): mesmo pixel, como um toque na tela."""
+    import pygame
+    from radClock.ui.app import cursor_wanted, touch_as_click
+    from radClock.ui.quadros import _touch_event
+    for x, y in ((0, 0), (799, 479), (400, 240), (123, 77)):
+        finger = _touch_event("finger", "down", x, y, 800, 480)
+        click = touch_as_click(finger, (800, 480))
+        assert click.type == pygame.MOUSEBUTTONDOWN and click.button == 1
+        assert click.pos == (x, y)
+        assert cursor_wanted(finger) is False         # esconde o cursor, como o dedo
+    up = _touch_event("finger", "up", 10, 10, 800, 480)
+    assert touch_as_click(up, (800, 480)) is up       # FINGERUP passa reto (é ignorado)

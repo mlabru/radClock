@@ -105,6 +105,13 @@ strict_tls = true    # false: rede com proxy que intercepta o TLS e cuja CA não
                      # Authority Key Identifier (erro "Missing Authority Key Identifier"
                      # no Python 3.13+). A cadeia e o nome do servidor seguem verificados.
 
+[frames]             # servidor de quadros: a tela em JPEG e os toques de volta por HTTP,
+                     # para uma tela remota (o tablet do prj.painel). http://<pi>:<porta>/
+                     # mostra a tela num navegador; qualquer um na rede local vê e toca.
+port = 0             # 0 = desligado; senão a porta (ex.: 8000)
+bind = "0.0.0.0"     # "127.0.0.1" = só esta máquina
+max_fps = 2.0        # capturas por segundo, no máximo (só quando alguém está olhando)
+
 # Camadas de mapa em GeoJSON (WGS84), desenhadas na ordem listada (a ordem
 # também é a prioridade dos rótulos). Gere as da sua estação com
 #   python tools/make_map.py --lat .. --lon .. --radius 300 --states --rivers --geojson-dir maps

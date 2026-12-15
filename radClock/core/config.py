@@ -209,6 +209,14 @@ class NetworkCfg:
 
 
 @dataclass
+class FramesCfg:
+    """``[frames]``: servidor de quadros (tela em JPEG e toques por HTTP, ui/quadros.py)."""
+    port: int = 0               # 0 = desligado; senão a porta (ex.: 8000)
+    bind: str = "0.0.0.0"       # endereço; "127.0.0.1" = só esta máquina
+    max_fps: float = 2.0        # capturas por segundo, no máximo (o dado muda 1x/s)
+
+
+@dataclass
 class MapLayerCfg:
     """``[[map.layers]]``: uma camada de mapa em GeoJSON."""
     path: str
@@ -232,12 +240,13 @@ class Config:
     aircraft: AircraftCfg = field(default_factory=AircraftCfg)
     state: StateCfg = field(default_factory=StateCfg)
     network: NetworkCfg = field(default_factory=NetworkCfg)
+    frames: FramesCfg = field(default_factory=FramesCfg)
     map_layers: list[MapLayerCfg] = field(default_factory=list)
 
 
 # Seções aceitas no TOML. "map" guarda a lista [[map.layers]].
 KNOWN_SECTIONS = {"station", "display", "radar", "source", "api", "opensky", "echo",
-                  "weather", "clock", "aircraft", "state", "network", "map"}
+                  "weather", "clock", "aircraft", "state", "network", "frames", "map"}
 
 SOURCE_KINDS = ("readsb", "api", "opensky")
 OPENSKY_MIN_INTERVAL_S = 5.0        # o OpenSky só atualiza os estados a cada 5 s
@@ -398,6 +407,14 @@ def _validate_display(display: DisplayCfg) -> None:
         raise ValueError("[display] width e height devem ser positivos")
     if not 1 <= display.fps <= MAX_FPS:
         raise ValueError(f"[display] fps deve estar entre 1 e {MAX_FPS}")
+
+
+def _validate_frames(frames: FramesCfg) -> None:
+    """Porta 0 (desligado) a 65535; até MAX_FPS capturas por segundo."""
+    if not 0 <= frames.port <= 65535:
+        raise ValueError("[frames] port deve estar entre 0 (desligado) e 65535")
+    if not 0 < frames.max_fps <= MAX_FPS:
+        raise ValueError(f"[frames] max_fps deve ser > 0 e <= {MAX_FPS}")
 
 
 def _validate_source(cfg: Config) -> None:
@@ -599,6 +616,7 @@ def load(path: Path | None) -> Config:
         aircraft=_build_section(AircraftCfg, raw.get("aircraft", {})),
         state=_build_section(StateCfg, raw.get("state", {})),
         network=_build_section(NetworkCfg, raw.get("network", {})),
+        frames=_build_section(FramesCfg, raw.get("frames", {})),
         map_layers=[_build_section(MapLayerCfg, layer) for layer in map_layers_raw],
     )
 
@@ -610,6 +628,7 @@ def load(path: Path | None) -> Config:
 
     _validate_station(cfg.station)
     _validate_display(cfg.display)
+    _validate_frames(cfg.frames)
     _validate_source(cfg)
     _validate_opensky(cfg.opensky, cfg.api)
     _validate_api(cfg.api)

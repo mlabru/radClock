@@ -27,6 +27,10 @@ def test_shipped_configs_load(preset):
     ("[map]\ncamadas = []\n", r"\[map\] chaves desconhecidas"),
     ("[echo]\nrefresh_s = 0\n", r"\[echo\] refresh_s deve ser >= 60"),
     ("[echo]\nrefresh_s = 59.9\n", r"\[echo\] refresh_s deve ser >= 60"),
+    ("[frames]\nport = 70000\n", r"\[frames\] port deve estar entre 0"),
+    ("[frames]\nport = -1\n", r"\[frames\] port deve estar entre 0"),
+    ("[frames]\nmax_fps = 0\n", r"\[frames\] max_fps deve ser > 0"),
+    ("[frames]\nporta = 8000\n", "porta"),
 ])
 def test_bad_values_are_errors(tmp_path, body, msg):
     f = tmp_path / "c.toml"
@@ -77,3 +81,12 @@ def test_integer_is_accepted_where_a_number_is_expected(tmp_path):
     f.write_text("[station]\nlat = -23\nlon = -46\n" + ZONE + "ceiling_ft = 3000\n")
     cfg = config.load(f)
     assert (cfg.station.lat, cfg.radar.inhibit[0].ceiling_ft) == (-23, 3000)
+
+
+def test_frames_is_off_by_default(tmp_path):
+    # sem [frames] o app não abre porta nenhuma: tudo como antes
+    assert config.load(None).frames.port == 0
+    f = tmp_path / "c.toml"
+    f.write_text("[frames]\nport = 8000\nmax_fps = 1\n")
+    frames = config.load(f).frames
+    assert (frames.port, frames.bind, frames.max_fps) == (8000, "0.0.0.0", 1.0)
