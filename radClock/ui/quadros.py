@@ -55,6 +55,11 @@ log = logging.getLogger(__name__)
 
 IDLE_S = 5.0            # sem pedido de quadro há mais que isso = ninguém olhando
 WAIT_S = 10.0           # quanto um pedido de quadro espera por um novo
+# A página desiste de um pedido sem resposta depois disso e pede de novo: numa
+# queda da rede (Wi-Fi, reboot do roteador) a conexão fica pendurada sem erro e,
+# sem prazo, a imagem congelava para sempre.
+FETCH_LIMIT_S = WAIT_S + 10.0
+TOUCH_LIMIT_S = 5.0
 MAX_TOUCHES = 64        # toques na fila (o excesso é descartado)
 TOUCH_KINDS = ("mouse", "finger")
 
@@ -298,7 +303,9 @@ def _make_handler(server: FrameServer) -> type:
         def do_GET(self):
             url = urllib.parse.urlsplit(self.path)
             if url.path == "/":
-                page = VIEWER_HTML.replace("{{TITLE}}", _html_escape(server.title))
+                page = (VIEWER_HTML.replace("{{TITLE}}", _html_escape(server.title))
+                        .replace("{{FETCH_LIMIT_MS}}", str(int(FETCH_LIMIT_S * 1000)))
+                        .replace("{{TOUCH_LIMIT_MS}}", str(int(TOUCH_LIMIT_S * 1000))))
                 self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
             elif url.path == "/frame.jpg":
                 query = urllib.parse.parse_qs(url.query)
@@ -376,11 +383,22 @@ let seq = 0, largura = 0, altura = 0, urlAtual = null;
 let ativa = true, pedindo = false;
 let fila = Promise.resolve();   // os toques vão em ordem (um "up" não passa o "down")
 
+// fetch com prazo: numa queda da rede a conexão fica pendurada sem erro nenhum.
+function buscar(url, opcoes, limiteMs) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), limiteMs);
+  opcoes.signal = ctl.signal;
+  return fetch(url, opcoes).finally(() => clearTimeout(timer));
+}
+
 // Pede o próximo quadro; o servidor só responde quando há um novo (ou 204).
 function pedir() {
   if (!ativa) { pedindo = false; return; }
   pedindo = true;
-  fetch("frame.jpg?after=" + seq, { cache: "no-store" })
+  // o prazo cobre também a leitura do corpo (r.blob() dentro do mesmo fetch)
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), {{FETCH_LIMIT_MS}});
+  fetch("frame.jpg?after=" + seq, { cache: "no-store", signal: ctl.signal })
     .then(r => {
       if (r.status === 204) return null;
       if (!r.ok) throw new Error("HTTP " + r.status);
@@ -389,6 +407,7 @@ function pedir() {
       altura = Number(r.headers.get("X-Height"));
       return r.blob();
     })
+    .finally(() => clearTimeout(timer))
     .then(b => {
       if (b) {
         const url = URL.createObjectURL(b);
@@ -420,7 +439,8 @@ function pixel(ev) {
 let ultimo = null;   // onde o dedo desceu (o "up" fora da imagem usa este ponto)
 
 function enviar(e, p) {
-  fila = fila.then(() => fetch("touch?e=" + e + "&x=" + p.x + "&y=" + p.y, { method: "POST" }))
+  fila = fila.then(() => buscar("touch?e=" + e + "&x=" + p.x + "&y=" + p.y,
+                                { method: "POST" }, {{TOUCH_LIMIT_MS}}))
              .catch(() => {});
 }
 
